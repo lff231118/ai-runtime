@@ -64,6 +64,17 @@ type PromptType = keyof typeof PROMPTS;
 const PROMPT_TYPES: PromptType[] = ['mid'];
 const ROUNDS = [1] as const;
 
+// 允许通过环境变量 PROVIDERS=deepseek,gemini 只跑指定 Provider（更新登录态后单独复测用）。
+// 不设置则跑全部 5 家。非法或空值回退到全量。
+const envProviders = (process.env.PROVIDERS ?? '')
+  .split(',')
+  .map((s) => s.trim())
+  .filter(Boolean);
+const TARGETS: ProviderName[] =
+  envProviders.length > 0 && envProviders.every((p) => (PROVIDERS as readonly string[]).includes(p))
+    ? (envProviders as ProviderName[])
+    : [...PROVIDERS];
+
 const ADAPTERS: Record<ProviderName, () => ProviderAdapter> = {
   qwen: () => new QwenAdapter(),
   deepseek: () => new DeepSeekAdapter(),
@@ -280,7 +291,7 @@ async function main(): Promise<void> {
   const records: Step3Record[] = [];
   let firstCall = true;
 
-  for (const provider of PROVIDERS) {
+  for (const provider of TARGETS) {
     console.log(`\n===== Provider: ${provider} =====`);
 
     const sessionFile = SessionManager.loadPath(provider);

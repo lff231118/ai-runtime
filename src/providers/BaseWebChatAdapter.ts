@@ -3,6 +3,9 @@ import { ProviderAdapter, ProviderConfig, WaitOptions, type CaptureAnswerResult 
 import { ResponseExtractor } from '../extractor/ResponseExtractor.js';
 import { ResponseListener } from '../network/ResponseListener.js';
 
+/** shadow 模式下网络捕获的有界超时：网络结果非权威，仅记相似度，不必等满 120s */
+const SHADOW_NET_TIMEOUT_MS = 15_000;
+
 /**
  * 主流 Web Chat Provider 的通用实现基类。
  * 适用于 ChatGPT / Claude / Gemini 这类「contenteditable 输入框 + 停止按钮 + 复制按钮 + 文章容器」形态。
@@ -327,8 +330,14 @@ export abstract class BaseWebChatAdapter implements ProviderAdapter {
   /**
    * 在 sendPrompt 之前调用：挂 ResponseListener（仅当配置 protocol 且模式非 off）。
    * 监听挂早了才能不错过首响应（提案 §2.1）。
+   *
+   * 防御性清理：先 dispose 上一次可能滞留的监听。
+   * 若上一次 execute 在 sendPrompt / waitForResponse 抛异常、未走到 captureAnswer（其内部 awaitNetworkCapture 才 detach），
+   * 旧 listener 会滞留；它此次从未匹配过响应（matched 仍为 false），不清理的话下一轮 execute 同一响应会被它
+   * 重新匹配并二次调用 response.text() —— 真实的重复 CDP 读取隐患，并非「matched=true 挡住的良性 no-op」。
    */
   beginNetworkCapture(context: BrowserContext): void {
+    this.disposeNetworkCapture();
     if (this.resolveCaptureMode() === 'off') return;
     const cfg = this.config.protocol;
     if (!cfg || cfg.encrypted) return;
@@ -336,6 +345,15 @@ export abstract class BaseWebChatAdapter implements ProviderAdapter {
     this.netListener = new ResponseListener(cfg);
     this.netListener.attach(context);
     this.dbg('network capture 监听已挂（host 匹配后取首个 POST 响应）');
+  }
+
+  /** 释放网络监听：detach 并清空引用。幂等，可重复调用（captureAnswer 内部与 finally 都会走到） */
+  disposeNetworkCapture(): void {
+    if (this.netListener && this.netCtx) {
+      this.netListener.detach(this.netCtx);
+    }
+    this.netListener = null;
+    this.netCtx = null;
   }
 
   /** 等待网络捕获完成并取文本；无监听 / 超时 / 对方中断 → 返回 null（交由选择器兜底） */
@@ -372,7 +390,13 @@ export abstract class BaseWebChatAdapter implements ProviderAdapter {
       return { text: selText, source: 'selector', selText };
     }
 
-    const net = await this.awaitNetworkCapture(opts.netTimeoutMs ?? 120_000);
+    // 网络超时取值：
+    // - shadow：网络结果非权威（仅记相似度供 Step 3 对照），用短超时避免阻塞返回。
+    //   不能纯 fire-and-forget —— ExecutionEngine.finally 会立即 page.close()，
+    //   放任网络 await 落空会导致 response.text() 因 navigated-away 失败，丢失 Step 3 相似度数据。
+    // - primary：网络是权威输出，需要等流式完整，保留较长超时（显式传入可覆盖）。
+    const netTimeoutMs = opts.netTimeoutMs ?? (mode === 'shadow' ? SHADOW_NET_TIMEOUT_MS : 120_000);
+    const net = await this.awaitNetworkCapture(netTimeoutMs);
     const sim = similarity(selText, net.text ?? '');
     this.dbg(
       `[capture] mode=${mode} 选择器 len=${selText.length} 网络 len=${(net.text ?? '').length} 相似度=${(sim * 100).toFixed(1)}%`,
@@ -515,8 +539,8 @@ export abstract class BaseWebChatAdapter implements ProviderAdapter {
   }
 }
 
-/** 4-gram Jaccard 相似度（0~1），用于 shadow 模式双轨对照（Step 3 准备） */
-function similarity(a: string, b: string): number {
+/** 4-gram Jaccard 相似度（0~1），用于 shadow 模式双轨对照（Step 3 准备）。导出供 Step 3 双轨自动对照脚本复用。 */
+export function similarity(a: string, b: string): number {
   if (a === b) return 1;
   if (!a || !b) return 0;
   const shingle = (s: string): Set<string> => {

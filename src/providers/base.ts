@@ -120,6 +120,14 @@ export interface ProviderAdapter {
   ): Promise<CaptureAnswerResult>;
 
   /**
+   * 释放网络监听（Step 2 健壮性）：detach ResponseListener 并清空 netListener/netCtx。
+   * 必须保证「即便 sendPrompt / waitForResponse 抛异常、captureAnswer 未执行」也能清理，
+   * 否则泄漏的 listener 会在下一次 execute 重复匹配同一响应并二次调用 response.text()。
+   * 由 ExecutionEngine.finally 调用；beginNetworkCapture 开头也会防御性调用一次（处理重复挂监听）。
+   */
+  disposeNetworkCapture?(): void;
+
+  /**
    * 检查 Session 是否仍然有效（在线状态探测）。
    * 注意：应传入独立的探测用 page，不复用 Execution Engine 的 page 实例。
    */

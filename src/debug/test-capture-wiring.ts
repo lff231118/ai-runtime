@@ -32,6 +32,10 @@ class FakeContext {
   emit(r: unknown): void {
     for (const h of [...this.handlers]) h(r);
   }
+  /** 已挂载的 response 监听数量（验证不泄漏用） */
+  count(): number {
+    return this.handlers.length;
+  }
 }
 
 function fakeResponse(url: string, method: string, body: string) {
@@ -177,6 +181,23 @@ async function run(): Promise<void> {
     assert(r.source === 'selector', 'source = selector');
     assert(r.text === 'off 模式选择器结果', 'text 用选择器');
     assert(r.netText === undefined, '无 netText');
+  }
+
+  // 6) 异常路径：监听不泄漏（beginNetworkCapture 防御性清理 + disposeNetworkCapture）
+  // 复现翠花 P1 场景：上一轮 execute 在 sendPrompt/waitForResponse 抛异常，captureAnswer 未执行，
+  // 旧 listener 滞留（matched=false，下轮会重复匹配）。本轮 beginNetworkCapture 应清掉旧的。
+  console.log('[6] 异常路径 / 监听不泄漏 + disposeNetworkCapture');
+  process.env.NETWORK_CAPTURE = 'primary';
+  {
+    const ctx = new FakeContext();
+    const adapter = new TestAdapter(chatgptCfg);
+    adapter.beginNetworkCapture(ctx as unknown as BrowserContext);
+    assert(ctx.count() === 1, 'beginNetworkCapture 后挂上 1 个监听');
+    // 模拟「上轮异常未走 captureAnswer」：直接再次 beginNetworkCapture（防御性清理应生效）
+    adapter.beginNetworkCapture(ctx as unknown as BrowserContext);
+    assert(ctx.count() === 1, '重复 beginNetworkCapture 不累积（旧监听被清理，仍 1 个）');
+    adapter.disposeNetworkCapture();
+    assert(ctx.count() === 0, 'disposeNetworkCapture 后监听归零');
   }
 
   console.log(`\n全部通过：${passed} 项断言 ✓`);

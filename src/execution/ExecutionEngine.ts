@@ -20,6 +20,9 @@ export class ExecutionEngine {
       const result = await adapter.captureAnswer?.(page, ctx); // Step 2：双轨提取（网络 + 选择器兜底）
       return result ? result.text : await adapter.extractResponse(page);
     } finally {
+      // 无论 sendPrompt / waitForResponse 是否抛异常，都要摘掉网络监听，
+      // 否则泄漏的 listener 会在下一次 execute 重复匹配并二次调用 response.text()。
+      adapter.disposeNetworkCapture?.();
       await page.close();
     }
   }

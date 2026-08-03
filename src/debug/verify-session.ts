@@ -63,22 +63,38 @@ async function main(): Promise<void> {
     ? await adapter.debugSessionState(page).catch(() => '(debugSessionState err)')
     : '(adapter 未实现 debugSessionState)';
 
-  // 复刻 hasVisibleLoginButton 的正则，列出所有命中的「可见 a/button」
+  // 复刻修复后的 hasVisibleLoginButton 主导性判断，列出「会被判为登录按钮」的可见 a/button。
+  // 修复后：<a> 必须是（几乎）纯登录短语（登录词在开头、去除后剩余极短），文档链接不再命中。
   const offenders = await page
     .evaluate(() => {
-      const reText = /登录|log\s?in|sign\s?in|注册|sign\s?up|continue with (google|email|sso|apple|microsoft)/i;
+      const LOGIN_KW =
+        /(登录|登入|log\s?in|sign\s?in|注册|sign\s?up|continue with (?:google|email|sso|apple|microsoft))/i;
       const reTid = /login|signin|sign-in|signup|sign-up/i;
       const out: Array<{ tag: string; text: string; aria: string; tid: string; cls: string }> = [];
       for (const el of Array.from(document.querySelectorAll('a,button'))) {
         const vis = (el as HTMLElement).offsetParent !== null;
         if (!vis) continue;
         const text = (el.textContent || '').trim();
-        const aria = el.getAttribute('aria-label') || '';
+        const aria = (el.getAttribute('aria-label') || '').trim();
         const tid = el.getAttribute('data-testid') || '';
         const cls = (typeof el.className === 'string' ? el.className : '').slice(0, 60);
-        if (reText.test(`${text} ${aria}`) || reTid.test(tid)) {
-          out.push({ tag: el.tagName, text: text.slice(0, 40), aria, tid, cls });
+        const hay = `${text} ${aria}`;
+        let isLogin = false;
+        if (reTid.test(tid)) {
+          isLogin = true;
+        } else if (el.tagName.toLowerCase() === 'a') {
+          const m = hay.match(
+            /(登录|登入|log\s?in|sign\s?in|注册|sign\s?up|continue with (?:google|email|sso|apple|microsoft))/i,
+          );
+          if (m && m.index !== undefined) {
+            const kw = m[0];
+            const rest = (hay.slice(0, m.index) + hay.slice(m.index + kw.length)).trim();
+            isLogin = m.index <= 2 && (rest.length === 0 || (rest.length <= 12 && hay.length <= 18));
+          }
+        } else {
+          isLogin = LOGIN_KW.test(hay);
         }
+        if (isLogin) out.push({ tag: el.tagName, text: text.slice(0, 40), aria, tid, cls });
       }
       return out;
     })

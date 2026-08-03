@@ -472,19 +472,38 @@ export abstract class BaseWebChatAdapter implements ProviderAdapter {
   private async hasVisibleLoginButton(page: Page): Promise<boolean> {
     try {
       return await page.evaluate(() => {
+        const LOGIN_KW =
+          /(登录|登入|log\s?in|sign\s?in|注册|sign\s?up|continue with (?:google|email|sso|apple|microsoft))/i;
         const els = Array.from(document.querySelectorAll('a,button'));
         return els.some((el) => {
           const text = (el.textContent || '').trim();
-          const aria = el.getAttribute('aria-label') || '';
-          const tid = el.getAttribute('data-testid') || '';
+          const aria = (el.getAttribute('aria-label') || '').trim();
+          const tid = (el.getAttribute('data-testid') || '').trim();
           const visible = (el as HTMLElement).offsetParent !== null;
           if (!visible) return false;
-          const haystack = `${text} ${aria}`;
-          return (
-            /登录|log\s?in|sign\s?in|注册|sign\s?up|continue with (google|email|sso|apple|microsoft)/i.test(
-              haystack,
-            ) || /login|signin|sign-in|signup|sign-up/i.test(tid)
-          );
+
+          // data-testid 命中（如 Claude 的 login-with-google）直接视为登录控件
+          if (/login|signin|sign-in|signup|sign-up/i.test(tid)) return true;
+
+          const tag = el.tagName.toLowerCase();
+          const hay = `${text} ${aria}`;
+
+          if (tag === 'a') {
+            // 链接：必须是（几乎）纯登录短语，避免命中帮助文档链接（如「Lottie登录动画指南」）。
+            // 要求登录关键词位于文本开头附近（m.index<=2），且去除该词后剩余为空或仅极短品牌名、
+            // 整段长度受限——长文档标题里的「登录」子串不会被误判为登录入口。
+            const m = hay.match(
+              /(登录|登入|log\s?in|sign\s?in|注册|sign\s?up|continue with (?:google|email|sso|apple|microsoft))/i,
+            );
+            if (!m || m.index === undefined) return false;
+            const kw = m[0];
+            const rest = (hay.slice(0, m.index) + hay.slice(m.index + kw.length)).trim();
+            const isDominant = m.index <= 2 && (rest.length === 0 || (rest.length <= 12 && hay.length <= 18));
+            return isDominant;
+          }
+
+          // button：允许更宽松的关键词匹配（真实登录按钮常带「使用 Google 登录」等前缀；按钮少为文档链接）
+          return LOGIN_KW.test(hay);
         });
       });
     } catch {

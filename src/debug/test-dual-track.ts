@@ -69,6 +69,15 @@ const ADAPTERS: Record<ProviderName, () => ProviderAdapter> = {
   gemini: () => new GeminiAdapter(),
 };
 
+// 各 Provider 网络层 host（与 protocols.ts 对齐），用于 netStatus=miss 时采集真实 POST pathname 做诊断。
+const HOSTS: Record<ProviderName, string> = {
+  qwen: 'chat.qwen.ai',
+  deepseek: 'chat.deepseek.com',
+  claude: 'claude.ai',
+  chatgpt: 'chatgpt.com',
+  gemini: 'gemini.google.com',
+};
+
 // 风控/验证码关键词（中英文）。命中即标记 BLOCKED_SUSPECTED。
 const BLOCK_RE =
   /captcha|verify you('| a)?re human|unusual traffic|rate[- ]?limit|too many requests|access denied|security check|robot|cloudflare|just a moment|人机验证|请完成安全验证|异常流量|请验证您是|verify it's you|防机器人/i;
@@ -91,6 +100,10 @@ interface Step3Record {
   netError?: string;
   note?: string;
   error?: string;
+  // 证据（诊断用，截断到 4000 字符避免 JSON 过大）：
+  netTextFull?: string; // 网络抓到的完整文本（netStatus=ok 时）
+  selTextFull?: string; // 选择器抓到的完整文本
+  candidateUrls?: string[]; // netStatus=miss 时采集到的同 host POST pathname（揭示真实流端点）
 }
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -112,6 +125,19 @@ async function runOnce(
     ts: new Date().toISOString(),
   };
   const page: Page = await ctx.newPage();
+
+  // 诊断监听：记录本 Provider host 下的所有 POST pathname，netStatus=miss 时据此揭示真实流端点。
+  const seenUrls = new Set<string>();
+  const onResp = (r: { url: () => string; request: () => { method: () => string } }): void => {
+    try {
+      const u = new URL(r.url());
+      if (u.host === HOSTS[provider] && r.request().method() === 'POST') seenUrls.add(u.pathname);
+    } catch {
+      /* ignore */
+    }
+  };
+  ctx.on('response', onResp);
+
   try {
     await adapter.openNewChat(page);
 
@@ -146,6 +172,15 @@ async function runOnce(
         ? 'ok'
         : 'miss';
 
+    // 证据字段（截断到 4000 字符）：netTextFull 验证网络文本真伪；selTextFull 验证选择器截断；
+    // candidateUrls 在 miss 时列出真实 POST pathname，直接揭示协议 pathname 写错的位置。
+    const cap = (s: string | null) => (s && s.length > 4000 ? s.slice(0, 4000) + '…[truncated]' : s ?? '');
+    const evidence: Pick<Step3Record, 'netTextFull' | 'selTextFull' | 'candidateUrls'> = {
+      netTextFull: netStatus === 'ok' ? cap(netText) : undefined,
+      selTextFull: cap(selText),
+      candidateUrls: netStatus === 'miss' ? [...seenUrls].slice(-12) : undefined,
+    };
+
     // 风控/验证码拦截：跟 netError（网络提取失败）、登录过期区分开。
     if (BLOCK_RE.test(selText)) {
       return {
@@ -157,6 +192,7 @@ async function runOnce(
         netTextLen: netText?.length ?? 0,
         selTextLen: selText.length,
         note: 'block/captcha keywords in selText',
+        ...evidence,
       };
     }
 
@@ -169,12 +205,14 @@ async function runOnce(
       netTextLen: netText?.length ?? 0,
       selTextLen: selText.length,
       netError: result.netError,
+      ...evidence,
     };
   } catch (e) {
     adapter.disposeNetworkCapture?.();
     const msg = e instanceof Error ? e.message : String(e);
     return { ...base, status: 'ERROR', error: msg };
   } finally {
+    ctx.off('response', onResp); // 清理诊断监听，避免跨调用泄漏
     await page.close().catch(() => {});
   }
 }

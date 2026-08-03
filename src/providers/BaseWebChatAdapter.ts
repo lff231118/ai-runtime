@@ -239,15 +239,14 @@ export abstract class BaseWebChatAdapter implements ProviderAdapter {
     // 没有这一步时，容器始终不存在会让信号 B 空转到超时，再把锅甩给下游 extractor 报
     // 一个语焉不详的 TimeoutError；这里失败即抛出可读错误。
     if (this.config.responseContainerSelector) {
+      const containerGateMs = Math.min(timeout, 60_000);
       try {
         // 容器出现的门限随 timeout 缩放（长 prompt 给到 60s），避免长回复首 token 晚到被误判为「未发出」。
-        await page.waitForSelector(this.config.responseContainerSelector, {
-          timeout: Math.min(timeout, 60_000),
-        });
+        await page.waitForSelector(this.config.responseContainerSelector, { timeout: containerGateMs });
         this.dbg(`回复容器已出现：${this.config.responseContainerSelector}`);
       } catch {
         throw new Error(
-          `waitForResponse: 45 秒内未出现回复容器（${this.config.responseContainerSelector}）。` +
+          `waitForResponse: ${Math.round(containerGateMs / 1000)} 秒内未出现回复容器（${this.config.responseContainerSelector}）。` +
             `可能是消息未真正发出，或该 Provider 的容器选择器已失效，需要重新采集。`,
         );
       }

@@ -1,0 +1,31 @@
+# 依赖与构建产物
+node_modules/
+dist/
+build/
+
+# 登录态与会话数据（绝对不可提交）
+data/sessions/
+
+# 网络协议侦察产物（含真实抓包对话内容）
+data/protocol-probe/
+
+# 调试截图
+data/inspect-*.png
+
+# 环境变量与密钥
+.env
+.env.local
+.env.*.local
+
+# 日志
+*.log
+logs/
+
+# Playwright 调试产物（保留，用于问题排查）
+trace/
+*.zip
+
+# 操作系统/编辑器文件
+.DS_Store
+Thumbs.db
+.vscode/

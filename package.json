@@ -1,0 +1,34 @@
+{
+  "name": "ai-runtime",
+  "version": "1.0.0",
+  "description": "AI Runtime v2.0 — Browser Runtime that turns any AI Web into a callable execution node",
+  "type": "module",
+  "main": "dist/core/RuntimeCore.js",
+  "bin": {
+    "airuntime": "dist/cli/index.js"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "dev": "tsx src/cli/index.ts",
+    "start": "node dist/cli/index.js",
+    "verify:p-1": "tsx src/verify/feasibility.ts",
+    "verify:engine": "tsx test/mock-verify.ts",
+    "inspect": "tsx src/debug/inspect.ts",
+    "probe:login": "tsx src/debug/probe-login.ts"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "dependencies": {
+    "playwright": "^1.47.0",
+    "commander": "^12.1.0",
+    "inquirer": "^9.3.0",
+    "turndown": "^7.2.0"
+  },
+  "devDependencies": {
+    "typescript": "^5.5.0",
+    "tsx": "^4.19.0",
+    "@types/node": "^20.14.0",
+    "@types/turndown": "^5.0.4"
+  }
+}

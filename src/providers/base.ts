@@ -1,0 +1,93 @@
+import type { Page } from 'playwright';
+
+export type InputType = 'textarea' | 'input' | 'contenteditable';
+
+export interface ProviderConfig {
+  name: string;
+  homeUrl: string;
+  newChatUrl?: string;
+  /** 输入框选择器（textarea / input / contenteditable） */
+  inputSelector: string;
+  /**
+   * 输入框候选选择器（可选，用于登录检测/运行时兜底）。
+   * 当主选择器在真实页面命中不到时，依次尝试这些候选，提升健壮性。
+   */
+  inputSelectorCandidates?: string[];
+  inputType: InputType;
+  /** 信号 A：停止生成按钮 / 发送按钮（用于回复完成判断） */
+  stopButtonSelector?: string;
+  /** 回复提取：复制按钮选择器（优先读剪贴板） */
+  copyButtonSelector?: string;
+  /** 回复容器选择器（信号 B 监听对象 + DOM fallback 提取对象） */
+  responseContainerSelector: string;
+  /** 发送按钮选择器（可选）：提供则 sendPrompt 填完文本后点击它，比依赖 Enter 更稳 */
+  sendButtonSelector?: string;
+  /**
+   * 页面就绪等待（可选，默认 1500ms）。
+   * openNewChat 中「输入框出现」≠「前端框架已水合」——React/Vue 挂上事件监听前写入的文本
+   * 只改了 DOM value，组件 state 仍为空，点发送等于发空消息。此处留出水合窗口。
+   */
+  readyDelayMs?: number;
+  /** 登录页 URL 片段，用于在线状态探测判断是否跳登录页 */
+  loginUrl?: string;
+}
+
+export interface WaitOptions {
+  /** 整体超时，默认 90000ms */
+  timeoutMs?: number;
+  /** 覆盖信号 A 选择器 */
+  signalASelector?: string;
+  /** 信号 B 容忍窗口，默认 1800ms（1.5~2s 无实质变更即判完成） */
+  signalBToleranceMs?: number;
+  /** 信号 C：网络层 SSE 关闭（最高优先级，需 sendPrompt 前挂监听） */
+  useSignalC?: boolean;
+}
+
+/**
+ * 全项目唯一跨 Provider 复用的核心抽象。
+ * P0 之前必须定义清楚（契约先行）。
+ */
+export interface ProviderAdapter {
+  readonly name: string;
+  readonly config: ProviderConfig;
+
+  /** 打开新聊天（执行用：导航到新会话并等待输入框就绪） */
+  openNewChat(page: Page): Promise<void>;
+
+  /**
+   * 仅导航到首页/登录入口，不等待输入框。
+   * 用于「首次登录」流程：由用户手动完成登录，login() 轮询 checkSessionValid 检测完成。
+   */
+  gotoLogin(page: Page): Promise<void>;
+
+  /**
+   * 发送 Prompt。
+   * 内部判断输入框类型：
+   * - textarea / input：page.fill()
+   * - contenteditable：CDP Input.insertText 或构造 paste 事件
+   */
+  sendPrompt(page: Page, prompt: string): Promise<void>;
+
+  /**
+   * 等待回复完成。
+   * 内部按信号 A/B/C 组合逻辑实现，选择器/阈值可配置。
+   */
+  waitForResponse(page: Page, opts?: WaitOptions): Promise<void>;
+
+  /**
+   * 提取回复。复制按钮 + 剪贴板优先，DOM + turndown fallback。
+   */
+  extractResponse(page: Page): Promise<string>;
+
+  /**
+   * 检查 Session 是否仍然有效（在线状态探测）。
+   * 注意：应传入独立的探测用 page，不复用 Execution Engine 的 page 实例。
+   */
+  checkSessionValid(page: Page): Promise<boolean>;
+
+  /**
+   * 登录调试快照（可选）：返回当前页面 URL / 标题 / 输入框候选可见性 / 登录按钮等诊断信息。
+   * 仅 --debug 模式下调用，便于在没有 DevTools 的情况下定位选择器。
+   */
+  debugSessionState?(page: Page): Promise<string>;
+}

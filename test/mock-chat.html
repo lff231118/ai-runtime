@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="zh">
+<head>
+  <meta charset="utf-8" />
+  <title>Mock AI Chat</title>
+  <style>
+    body { font-family: system-ui, sans-serif; margin: 2rem; }
+    #prompt-input { min-height: 40px; border: 1px solid #999; padding: 8px; border-radius: 6px; max-width: 600px; }
+    #send-btn { margin-top: 8px; }
+    .response { border: 1px solid #ccc; border-radius: 8px; padding: 12px; margin-top: 12px; max-width: 600px; }
+    .copy-btn { margin-top: 8px; }
+  </style>
+</head>
+<body>
+  <div id="prompt-input" contenteditable="true" role="textbox" aria-label="输入框"></div>
+  <button id="send-btn">发送</button>
+  <div id="stop-slot"></div>
+  <div id="convo"></div>
+
+  <script>
+    const input = document.getElementById('prompt-input');
+    const send = document.getElementById('send-btn');
+    const stopSlot = document.getElementById('stop-slot');
+    const convo = document.getElementById('convo');
+
+    function sendMsg() {
+      const text = input.textContent.trim();
+      if (!text) return;
+      input.textContent = '';
+      send.disabled = true;
+
+      // 模拟「生成中」：显示停止按钮（信号 A 的目标）
+      const stop = document.createElement('button');
+      stop.id = 'stop-btn';
+      stop.setAttribute('aria-label', 'Stop response');
+      stop.textContent = '停止';
+      stopSlot.appendChild(stop);
+
+      // 模拟流式生成：1.2s 后给出回复并移除停止按钮
+      setTimeout(() => {
+        const art = document.createElement('div');
+        art.className = 'response';
+        art.setAttribute('role', 'article');
+
+        const body = document.createElement('div');
+        body.className = 'text';
+        body.textContent = '这是一段模拟的 AI 回复内容，用于验证 Runtime 的提取与完成判断逻辑。';
+
+        const copy = document.createElement('button');
+        copy.className = 'copy-btn';
+        copy.setAttribute('aria-label', '复制');
+        copy.textContent = '复制';
+        copy.addEventListener('click', async () => {
+          try { await navigator.clipboard.writeText(body.textContent); } catch (e) { /* file:// 下可能受限，忽略 */ }
+        });
+
+        art.appendChild(body);
+        art.appendChild(copy);
+        convo.appendChild(art);
+        stop.remove();
+        send.disabled = false;
+      }, 1200);
+    }
+
+    send.addEventListener('click', sendMsg);
+    input.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); sendMsg(); }
+    });
+  </script>
+</body>
+</html>

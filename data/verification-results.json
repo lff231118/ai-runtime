@@ -1,0 +1,67 @@
+[
+  {
+    "provider": "chatgpt",
+    "url": "https://chatgpt.com",
+    "loginUrlFragment": "https://chatgpt.com/auth",
+    "inputSelector": "div[contenteditable=\"true\"][role=\"textbox\"]",
+    "inputType": "contenteditable",
+    "stopButtonSelector": "[data-testid=\"stop-button\"]",
+    "copyButtonSelector": "[data-testid=\"copy-turn-action-button\"]",
+    "responseContainerSelector": "[role=\"article\"]",
+    "pasteWorks": true,
+    "loginOk": true,
+    "notes": ""
+  },
+  {
+    "provider": "claude",
+    "url": "https://claude.ai",
+    "loginUrlFragment": "https://claude.ai/login",
+    "inputSelector": "div[contenteditable=\"true\"]",
+    "inputType": "contenteditable",
+    "stopButtonSelector": "[aria-label=\"Stop response\"]",
+    "copyButtonSelector": "[data-testid=\"action-bar-copy\"]",
+    "responseContainerSelector": "[role=\"article\"]",
+    "pasteWorks": true,
+    "loginOk": true,
+    "notes": ""
+  },
+  {
+    "provider": "gemini",
+    "url": "https://gemini.google.com",
+    "loginUrlFragment": "https://accounts.google.com",
+    "inputSelector": "div[contenteditable=\"true\"]",
+    "inputType": "contenteditable",
+    "stopButtonSelector": "[aria-label=\"Stop response\"]",
+    "copyButtonSelector": "[data-test-id=\"copy-button\"]",
+    "responseContainerSelector": ".model-response-text",
+    "pasteWorks": true,
+    "loginOk": true,
+    "notes": ""
+  },
+  {
+    "provider": "deepseek",
+    "url": "https://chat.deepseek.com",
+    "loginUrlFragment": "https://chat.deepseek.com",
+    "inputSelector": "div[contenteditable=\"true\"]",
+    "inputType": "contenteditable",
+    "stopButtonSelector": "<空>",
+    "copyButtonSelector": "<空>",
+    "responseContainerSelector": "<空>",
+    "pasteWorks": false,
+    "loginOk": true,
+    "notes": ""
+  },
+  {
+    "provider": "qwen",
+    "url": "https://chat.qwen.ai",
+    "loginUrlFragment": "https://chat.qwen.ai",
+    "inputSelector": "div[contenteditable=\"true\"]",
+    "inputType": "contenteditable",
+    "stopButtonSelector": "[aria-label=\"停止\"]",
+    "copyButtonSelector": "[aria-label=\"复制\"]",
+    "responseContainerSelector": "[.response-message-content]",
+    "pasteWorks": false,
+    "loginOk": true,
+    "notes": ""
+  }
+]

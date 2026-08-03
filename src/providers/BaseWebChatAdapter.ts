@@ -1,0 +1,430 @@
+import type { Page } from 'playwright';
+import { ProviderAdapter, ProviderConfig, WaitOptions } from './base.js';
+import { ResponseExtractor } from '../extractor/ResponseExtractor.js';
+
+/**
+ * 主流 Web Chat Provider 的通用实现基类。
+ * 适用于 ChatGPT / Claude / Gemini 这类「contenteditable 输入框 + 停止按钮 + 复制按钮 + 文章容器」形态。
+ * 子类只需提供 CONFIG 即可，无需重复三信号等待 / 模拟粘贴 / 提取逻辑。
+ */
+export abstract class BaseWebChatAdapter implements ProviderAdapter {
+  abstract readonly name: string;
+  abstract readonly config: ProviderConfig;
+  protected extractor = new ResponseExtractor();
+
+  /** 运行前置校验：缺少复制按钮（提取主路径）即视为未通过 P(-1) 验证，抛出清晰错误而非静默返回空 */
+  /**
+   * 运行前置校验：至少要有一条可用的回复提取路径，否则必然静默返回空串。
+   * 判据不是「有没有复制按钮」——Gemini 这类站点复制项藏在二级菜单里、天然没有独立复制按钮，
+   * 但只要有回复容器就能走 DOM + turndown 兜底，属于完全可用状态。
+   */
+  private assertVerified(): void {
+    if (!this.config.copyButtonSelector && !this.config.responseContainerSelector) {
+      throw new Error(
+        `Provider "${this.name}" 尚未通过 P(-1) 验证（复制按钮与回复容器选择器均为空，无法提取回复）。` +
+          `请先执行：npm run inspect -- --provider ${this.name}`,
+      );
+    }
+  }
+
+  /** 运行时解析真实输入框：优先主选择器，其次逐个尝试候选，返回第一个「存在」的 */
+  private async resolveInputSelector(page: Page): Promise<string> {
+    const cands = [this.config.inputSelector, ...(this.config.inputSelectorCandidates ?? [])].filter(
+      (s): s is string => !!s,
+    );
+    for (const sel of cands) {
+      try {
+        if ((await page.locator(sel).count()) > 0) return sel;
+      } catch {
+        /* 该候选不可用，试下一个 */
+      }
+    }
+    return this.config.inputSelector;
+  }
+
+  /** 调试日志：--debug 时（AIRUNTIME_DEBUG=1）输出执行链路每一步状态 */
+  protected dbg(msg: string): void {
+    if (process.env.AIRUNTIME_DEBUG === '1') console.log(`[airuntime:${this.name}] ${msg}`);
+  }
+
+  /**
+   * 带重试的导航。
+   * 需要代理访问的 Provider（Gemini/ChatGPT/Claude）首跳经常遇到 ERR_CONNECTION_CLOSED /
+   * ERR_TIMED_OUT 这类**瞬时**链路故障，重试一次通常就通了，没必要让整个任务失败。
+   */
+  protected async gotoWithRetry(page: Page, url: string, attempts = 3): Promise<void> {
+    let lastErr: unknown;
+    for (let i = 1; i <= attempts; i++) {
+      try {
+        await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 45000 });
+        if (i > 1) this.dbg(`导航成功（第 ${i} 次尝试）`);
+        return;
+      } catch (e) {
+        lastErr = e;
+        // 用 warn 而非 dbg：导航失败会直接决定成败，静默只会让用户看到「窗口一闪而过」而无从归因
+        console.warn(
+          `[airuntime:${this.name}] 导航失败（第 ${i}/${attempts} 次）：${String(e).split('\n')[0].slice(0, 120)}`,
+        );
+        if (i < attempts) await page.waitForTimeout(2000 * i);
+      }
+    }
+    throw new Error(
+      `打开 ${url} 失败（已重试 ${attempts} 次）：${String(lastErr).split('\n')[0]}。` +
+        `若该站点需要代理，请确认代理可用。`,
+    );
+  }
+
+  async openNewChat(page: Page): Promise<void> {
+    this.assertVerified();
+    const target = this.config.newChatUrl ?? this.config.homeUrl;
+    await this.gotoWithRetry(page, target);
+    const sel = await this.resolveInputSelector(page);
+    await page.waitForSelector(sel, { timeout: 30000 });
+
+    // 关键：等待前端框架水合完成。
+    // 「输入框出现在 DOM」只说明模板渲染了，React/Vue 尚未挂上 onChange 监听；
+    // 此时写入的文本只改 DOM value，组件 state 仍是空 → 点发送 = 发空消息（无回复、无容器）。
+    // 侦察脚本能跑通、run 跑不通，差异就在这 1.5 秒。
+    await page.waitForLoadState('networkidle', { timeout: 15000 }).catch(() => {
+      /* 长连接页面可能永不 idle，超时即放行 */
+    });
+    await page.waitForTimeout(this.config.readyDelayMs ?? 1500);
+    this.dbg(`openNewChat 就绪：${target}（input=${sel}）`);
+  }
+
+  /** 登录用：仅导航到首页/新会话入口，不等待输入框（登录由用户手动完成） */
+  async gotoLogin(page: Page): Promise<void> {
+    const target = this.config.newChatUrl ?? this.config.homeUrl;
+    await this.gotoWithRetry(page, target);
+    // 注意：不调用 waitForSelector，避免未登录跳转 OAuth 时因无输入框而超时关页
+  }
+
+  async sendPrompt(page: Page, prompt: string): Promise<void> {
+    const sel = await this.resolveInputSelector(page);
+    await page.waitForSelector(sel);
+
+    if (this.config.inputType === 'contenteditable') {
+      // 模拟粘贴：CDP Input.insertText
+      // 不逐字敲键、不劫持前端框架内部状态、不碰私有接口
+      await page.focus(sel);
+      const client = await page.context().newCDPSession(page);
+      await client.send('Input.insertText', { text: prompt });
+    } else {
+      // textarea / input：三级兜底链路，每一步都回读校验，杜绝「静默没输进去」
+      // ① fill（对多数 React 受控组件有效）
+      await page.fill(sel, prompt).catch(() => {});
+      if (!(await this.readInputValue(page, sel)).includes(prompt.slice(0, 4))) {
+        // ② 点击聚焦后 keyboard.insertText（可信输入事件，等价真实粘贴）
+        await page.click(sel).catch(() => {});
+        await page.keyboard.insertText(prompt).catch(() => {});
+      }
+      if (!(await this.readInputValue(page, sel)).includes(prompt.slice(0, 4))) {
+        // ③ 原生 setter + input 事件（绕过 React 受控值重置）
+        await page
+          .evaluate(
+            ({ s, t }) => {
+              const el = document.querySelector(s) as HTMLTextAreaElement | HTMLInputElement | null;
+              if (!el) return;
+              const proto = el.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+              const setter = Object.getOwnPropertyDescriptor(proto, 'value')?.set;
+              setter?.call(el, t);
+              el.dispatchEvent(new Event('input', { bubbles: true }));
+              el.dispatchEvent(new Event('change', { bubbles: true }));
+            },
+            { s: sel, t: prompt },
+          )
+          .catch(() => {});
+      }
+      const finalVal = await this.readInputValue(page, sel);
+      if (!finalVal.includes(prompt.slice(0, 4))) {
+        throw new Error(
+          `sendPrompt: 文本未能写入输入框（selector=${sel}）。` +
+            `fill / insertText / native-setter 三种方式均失败，请用 debug 脚本检查真实输入组件。`,
+        );
+      }
+    }
+
+    this.dbg(`输入框已写入文本（selector=${sel}）`);
+
+    // 触发发送 + 自校验：发出去的判据不是「点击成功」，而是「提示词出现在会话区」。
+    // 点击一个 <div> 发送按钮永远会"成功"，即便它此刻是禁用态，所以必须回读页面确认。
+    await this.triggerSend(page);
+    if (await this.waitPromptEchoed(page, prompt, 6000)) {
+      this.dbg('发送成功：提示词已出现在会话区');
+      return;
+    }
+
+    // 第一次没发出去 —— 多半是水合未完成导致框架 state 为空。重写一次再按 Enter。
+    this.dbg('首次发送未生效，重写文本并用 Enter 重试...');
+    await page.click(sel).catch(() => {});
+    await page.keyboard.insertText(prompt).catch(() => {});
+    await page.waitForTimeout(300);
+    await page.keyboard.press('Enter').catch(() => {});
+    if (await this.waitPromptEchoed(page, prompt, 8000)) {
+      this.dbg('重试发送成功');
+      return;
+    }
+
+    throw new Error(
+      `sendPrompt: 文本已写入输入框，但消息未进入会话区（selector=${sel}）。` +
+        `通常是页面未完全就绪或发送按钮处于禁用态，可调大 provider 配置的 readyDelayMs 后重试。`,
+    );
+  }
+
+  /** 触发发送动作：优先点发送按钮，无按钮或点击失败则回车 */
+  private async triggerSend(page: Page): Promise<void> {
+    if (this.config.sendButtonSelector) {
+      const clicked = await page
+        .click(this.config.sendButtonSelector, { timeout: 3000 })
+        .then(() => true)
+        .catch(() => false);
+      if (!clicked) await page.keyboard.press('Enter').catch(() => {});
+    } else {
+      await page.keyboard.press('Enter');
+    }
+  }
+
+  /**
+   * 轮询确认提示词是否真的进入了会话区（排除输入框自身）。
+   * 这是「消息发出去了」唯一可靠的判据。
+   */
+  private async waitPromptEchoed(page: Page, prompt: string, timeoutMs: number): Promise<boolean> {
+    const needle = prompt.slice(0, 20);
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+      const echoed = await page
+        .evaluate((t: string) => {
+          const els = Array.from(document.querySelectorAll('p,span,div'));
+          return els.some(
+            (e) =>
+              e.children.length === 0 &&
+              !e.closest('textarea, input, [contenteditable]') &&
+              (e.textContent || '').includes(t),
+          );
+        }, needle)
+        .catch(() => false);
+      if (echoed) return true;
+      await page.waitForTimeout(400);
+    }
+    return false;
+  }
+
+  /** 回读输入框当前文本（textarea/input 取 value，contenteditable 取 textContent） */
+  private async readInputValue(page: Page, sel: string): Promise<string> {
+    try {
+      return await page.evaluate((s) => {
+        const el = document.querySelector(s) as HTMLElement | null;
+        if (!el) return '';
+        const tag = el.tagName.toLowerCase();
+        if (tag === 'textarea' || tag === 'input') return (el as HTMLInputElement).value || '';
+        return el.textContent || '';
+      }, sel);
+    } catch {
+      return '';
+    }
+  }
+
+  async waitForResponse(page: Page, opts: WaitOptions = {}): Promise<void> {
+    const timeout = opts.timeoutMs ?? 90000;
+    const signalA = opts.signalASelector ?? this.config.stopButtonSelector;
+    const tol = opts.signalBToleranceMs ?? 1800;
+
+    // 前置：等回复容器真正出现（回复开始渲染）。
+    // 没有这一步时，容器始终不存在会让信号 B 空转到超时，再把锅甩给下游 extractor 报
+    // 一个语焉不详的 TimeoutError；这里失败即抛出可读错误。
+    if (this.config.responseContainerSelector) {
+      try {
+        await page.waitForSelector(this.config.responseContainerSelector, { timeout: 45000 });
+        this.dbg(`回复容器已出现：${this.config.responseContainerSelector}`);
+      } catch {
+        throw new Error(
+          `waitForResponse: 45 秒内未出现回复容器（${this.config.responseContainerSelector}）。` +
+            `可能是消息未真正发出，或该 Provider 的容器选择器已失效，需要重新采集。`,
+        );
+      }
+    }
+
+    // ===== 信号 A（主）：停止生成按钮消失 / 发送按钮恢复可点 =====
+    if (signalA) {
+      try {
+        await page.waitForFunction(
+          (sel: string) => {
+            const el = document.querySelector(sel) as HTMLElement | null;
+            return !el || el.hasAttribute('disabled') || el.getAttribute('aria-disabled') === 'true';
+          },
+          signalA,
+          { timeout, polling: 500 },
+        );
+      } catch {
+        // 信号 A 不可用或超时 → 退化为信号 B
+      }
+    }
+
+    // ===== 信号 B（辅助）：回复容器连续 tol 毫秒无实质 DOM 变更 =====
+    // 仅监听 characterData / childList（文本节点变化），过滤代码高亮、公式渲染等假变更。
+    // 未配置容器选择器（如 Gemini 难以自动定位）时跳过，仅依赖信号 A。
+    // 监控「最后一个」匹配容器（多轮对话时即正在生成的回复），避免误判旧消息已完成。
+    if (this.config.responseContainerSelector) {
+      await page
+        .waitForFunction(
+          ({ sel, tol }) =>
+            new Promise<boolean>((resolve) => {
+              const nodes = document.querySelectorAll(sel);
+              const container = (nodes.length ? nodes[nodes.length - 1] : null) as HTMLElement | null;
+              if (!container) return resolve(false);
+              let last = Date.now();
+              const obs = new MutationObserver((muts) => {
+                if (muts.some((m) => m.type === 'characterData' || m.type === 'childList')) last = Date.now();
+              });
+              obs.observe(container, { childList: true, characterData: true, subtree: true });
+              const timer = setInterval(() => {
+                if (Date.now() - last >= tol) {
+                  clearInterval(timer);
+                  obs.disconnect();
+                  resolve(true);
+                }
+              }, 200);
+              // 内部硬超时，防止 Promise 永不 resolve
+              setTimeout(() => {
+                clearInterval(timer);
+                obs.disconnect();
+                resolve(true);
+              }, 60000);
+            }),
+          { sel: this.config.responseContainerSelector, tol },
+          { timeout: timeout + 5000, polling: 300 },
+        )
+        .catch(() => {
+          /* 超时兜底：放行 */
+        });
+    }
+
+    // ===== 信号 C（最高优先级，若可拿到）：网络层 SSE 关闭 =====
+    // 扩展点：在 sendPrompt 之前 page.on('response') 监听流式接口 finished，
+    // 一旦 response.finished 即直接采信，跳过 A/B。当前未默认启用（opts.useSignalC）。
+  }
+
+  async extractResponse(page: Page): Promise<string> {
+    return this.extractor.extract(page, {
+      copyButtonSelector: this.config.copyButtonSelector,
+      responseContainerSelector: this.config.responseContainerSelector,
+    });
+  }
+
+  async checkSessionValid(page: Page): Promise<boolean> {
+    // 用于「首次登录」轮询与在线状态探测：判断是否已真正进入应用主界面（已登录）。
+    // 旧的「URL 是否含 login 片段」判断在 OAuth 跳转（accounts.google.com）时会误判为已登录，
+    // 改为更强信号：不在外部授权域 + 任一候选输入框可见 + 页面上不存在可见的登录按钮。
+    try {
+      const url = page.url();
+      // 位于外部授权域（Google OAuth / Auth0 / 验证码等）或站内登录路由一律视为未登录。
+      // 注意 `/login` 必须在列表里：claude.ai 未登录会重定向到 claude.ai/login，
+      // 早先正则只有 signin，导致登录页被漏判。
+      if (
+        /accounts\.google\.com|auth0|oauth2?|captcha|hcaptcha/i.test(url) ||
+        /\/(login|signin|sign-in|signup|sign-up|auth)(\/|\?|$)/i.test(url)
+      ) {
+        return false;
+      }
+
+      const candidates = [
+        this.config.inputSelector,
+        ...(this.config.inputSelectorCandidates ?? []),
+      ].filter((s): s is string => !!s);
+
+      for (const sel of candidates) {
+        try {
+          const visible = await page.locator(sel).first().isVisible({ timeout: 800 });
+          if (visible) {
+            // 输入框可见，但页面上若仍挂着可见的「登录」按钮，说明仍在登录页/未真正登录
+            const stillOnLogin = await this.hasVisibleLoginButton(page);
+            return !stillOnLogin;
+          }
+        } catch {
+          // 该候选不存在或不可见，试下一个
+        }
+      }
+      return false;
+    } catch {
+      return false;
+    }
+  }
+
+  /**
+   * 页面上是否存在可见的登录入口——用于排除「未登录落地页也显示输入框」的情况。
+   * 除文案外还看 data-testid：Claude 的登录按钮文案是 "Continue with Google"，
+   * 纯靠 login/sign in 关键词匹配不到，但它带 data-testid="login-with-google"。
+   */
+  private async hasVisibleLoginButton(page: Page): Promise<boolean> {
+    try {
+      return await page.evaluate(() => {
+        const els = Array.from(document.querySelectorAll('a,button'));
+        return els.some((el) => {
+          const text = (el.textContent || '').trim();
+          const aria = el.getAttribute('aria-label') || '';
+          const tid = el.getAttribute('data-testid') || '';
+          const visible = (el as HTMLElement).offsetParent !== null;
+          if (!visible) return false;
+          const haystack = `${text} ${aria}`;
+          return (
+            /登录|log\s?in|sign\s?in|注册|sign\s?up|continue with (google|email|sso|apple|microsoft)/i.test(
+              haystack,
+            ) || /login|signin|sign-in|signup|sign-up/i.test(tid)
+          );
+        });
+      });
+    } catch {
+      return false;
+    }
+  }
+
+  /** 登录调试快照：输出 URL / 标题 / 输入框候选可见性 / 可编辑元素样本，供 --debug 定位选择器 */
+  async debugSessionState(page: Page): Promise<string> {
+    try {
+      const url = page.url();
+      const title = await page.title().catch(() => '?');
+      const candidates = [
+        this.config.inputSelector,
+        ...(this.config.inputSelectorCandidates ?? []),
+      ].filter((s): s is string => !!s);
+
+      const inputs: string[] = [];
+      for (const sel of candidates) {
+        try {
+          const n = await page.locator(sel).count();
+          const vis = n > 0 ? await page.locator(sel).first().isVisible({ timeout: 400 }).catch(() => false) : false;
+          inputs.push(`${sel} => count=${n} visible=${vis}`);
+        } catch {
+          inputs.push(`${sel} => err`);
+        }
+      }
+
+      const loginBtn = await this.hasVisibleLoginButton(page);
+      const sample = await page
+        .evaluate(() => {
+          const els = Array.from(
+            document.querySelectorAll('[contenteditable],textarea,input'),
+          );
+          return els.slice(0, 10).map((e) => {
+            const ce = e.getAttribute('contenteditable') || '';
+            const cls = (typeof e.className === 'string' ? e.className : '').slice(0, 48);
+            const label = e.getAttribute('aria-label') || '';
+            return `${e.tagName.toLowerCase()}[ce="${ce}"] class="${cls}" aria="${label}"`;
+          });
+        })
+        .catch(() => [] as string[]);
+
+      return [
+        `  URL: ${url}`,
+        `  Title: ${title}`,
+        `  LoginBtn(visible): ${loginBtn}`,
+        `  InputCandidates:`,
+        ...inputs.map((s) => `    - ${s}`),
+        `  EditableEls(sample):`,
+        ...sample.map((s) => `    - ${s}`),
+      ].join('\n');
+    } catch (e) {
+      return `  debug error: ${String(e)}`;
+    }
+  }
+}

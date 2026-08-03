@@ -1,6 +1,7 @@
-import type { Page } from 'playwright';
-import { ProviderAdapter, ProviderConfig, WaitOptions } from './base.js';
+import type { BrowserContext, Page } from 'playwright';
+import { ProviderAdapter, ProviderConfig, WaitOptions, type CaptureAnswerResult } from './base.js';
 import { ResponseExtractor } from '../extractor/ResponseExtractor.js';
+import { ResponseListener } from '../network/ResponseListener.js';
 
 /**
  * 主流 Web Chat Provider 的通用实现基类。
@@ -311,6 +312,91 @@ export abstract class BaseWebChatAdapter implements ProviderAdapter {
     });
   }
 
+  // ===================== 网络层捕获（Step 2） =====================
+
+  private netListener: ResponseListener | null = null;
+  private netCtx: BrowserContext | null = null;
+
+  /** NETWORK_CAPTURE 模式：off | shadow(默认) | primary */
+  private resolveCaptureMode(): 'off' | 'shadow' | 'primary' {
+    const raw = (process.env.NETWORK_CAPTURE || 'shadow').toLowerCase();
+    if (raw === 'off' || raw === 'primary') return raw;
+    return 'shadow';
+  }
+
+  /**
+   * 在 sendPrompt 之前调用：挂 ResponseListener（仅当配置 protocol 且模式非 off）。
+   * 监听挂早了才能不错过首响应（提案 §2.1）。
+   */
+  beginNetworkCapture(context: BrowserContext): void {
+    if (this.resolveCaptureMode() === 'off') return;
+    const cfg = this.config.protocol;
+    if (!cfg || cfg.encrypted) return;
+    this.netCtx = context;
+    this.netListener = new ResponseListener(cfg);
+    this.netListener.attach(context);
+    this.dbg('network capture 监听已挂（host 匹配后取首个 POST 响应）');
+  }
+
+  /** 等待网络捕获完成并取文本；无监听 / 超时 / 对方中断 → 返回 null（交由选择器兜底） */
+  private async awaitNetworkCapture(timeoutMs = 120_000): Promise<{ text: string | null; error?: Error }> {
+    const listener = this.netListener;
+    const ctx = this.netCtx;
+    this.netListener = null;
+    this.netCtx = null;
+    if (!listener || !ctx) return { text: null };
+    try {
+      const text = await listener.waitForComplete(timeoutMs);
+      return { text: text || null };
+    } catch (err) {
+      return { text: null, error: err instanceof Error ? err : new Error(String(err)) };
+    } finally {
+      listener.detach(ctx);
+    }
+  }
+
+  /**
+   * 双轨提取（Step 2）：网络捕获 + 选择器兜底，按模式选权威源。
+   * - shadow（默认）：选择器为权威输出，网络结果仅计相似度、写 dbg 日志（供 Step 3 双轨验证）
+   * - primary：网络为权威，失败/空则回退选择器（source='network-fallback'）
+   * - off：等价于 extractResponse（beginNetworkCapture 已 no-op，网络恒 null）
+   */
+  async captureAnswer(
+    page: Page,
+    _context: BrowserContext,
+    opts: { netTimeoutMs?: number } = {},
+  ): Promise<CaptureAnswerResult> {
+    const mode = this.resolveCaptureMode();
+    const selText = await this.extractResponse(page);
+    if (mode === 'off') {
+      return { text: selText, source: 'selector', selText };
+    }
+
+    const net = await this.awaitNetworkCapture(opts.netTimeoutMs ?? 120_000);
+    const sim = similarity(selText, net.text ?? '');
+    this.dbg(
+      `[capture] mode=${mode} 选择器 len=${selText.length} 网络 len=${(net.text ?? '').length} 相似度=${(sim * 100).toFixed(1)}%`,
+    );
+
+    if (mode === 'shadow') {
+      // 选择器权威；记录差异供 Step 3 自动对照
+      return { text: selText, source: 'selector', netText: net.text ?? null, selText, similarity: sim };
+    }
+
+    // primary：网络优先，空则回退
+    if (net.text && net.text.length > 0) {
+      return { text: net.text, source: 'network', netText: net.text, selText, similarity: sim };
+    }
+    return {
+      text: selText,
+      source: 'network-fallback',
+      netText: net.text ?? null,
+      selText,
+      similarity: sim,
+      netError: net.error?.message,
+    };
+  }
+
   async checkSessionValid(page: Page): Promise<boolean> {
     // 用于「首次登录」轮询与在线状态探测：判断是否已真正进入应用主界面（已登录）。
     // 旧的「URL 是否含 login 片段」判断在 OAuth 跳转（accounts.google.com）时会误判为已登录，
@@ -427,4 +513,20 @@ export abstract class BaseWebChatAdapter implements ProviderAdapter {
       return `  debug error: ${String(e)}`;
     }
   }
+}
+
+/** 4-gram Jaccard 相似度（0~1），用于 shadow 模式双轨对照（Step 3 准备） */
+function similarity(a: string, b: string): number {
+  if (a === b) return 1;
+  if (!a || !b) return 0;
+  const shingle = (s: string): Set<string> => {
+    const set = new Set<string>();
+    for (let i = 0; i + 4 <= s.length; i++) set.add(s.slice(i, i + 4));
+    return set;
+  };
+  const A = shingle(a);
+  const B = shingle(b);
+  let inter = 0;
+  for (const x of A) if (B.has(x)) inter++;
+  return inter / (A.size + B.size - inter || 1);
 }

@@ -1,5 +1,6 @@
 import { ProviderConfig } from './base.js';
 import { BaseWebChatAdapter } from './BaseWebChatAdapter.js';
+import { QWEN_PROTOCOL } from '../network/protocols.js';
 
 /**
  * 通义千问（Qwen）适配器。
@@ -39,6 +40,7 @@ const CONFIG: ProviderConfig = {
   // 回复容器（侦察确认）：assistant 消息的 markdown 正文块；信号 B 监控 + DOM fallback 提取都用它
   responseContainerSelector: '.qwen-chat-message-assistant .custom-qwen-markdown',
   loginUrl: 'https://chat.qwen.ai',
+  protocol: QWEN_PROTOCOL,
 };
 
 export class QwenAdapter extends BaseWebChatAdapter {

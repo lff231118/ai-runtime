@@ -1,5 +1,6 @@
 import { ProviderConfig } from './base.js';
 import { BaseWebChatAdapter } from './BaseWebChatAdapter.js';
+import { DEEPSEEK_PROTOCOL } from '../network/protocols.js';
 
 /**
  * DeepSeek 适配器。
@@ -28,6 +29,7 @@ const CONFIG: ProviderConfig = {
   copyButtonSelector: 'div[role="button"]:has(path[d^="M6.14929 4.02032"])',
   responseContainerSelector: '.ds-markdown.ds-assistant-message-main-content',
   loginUrl: 'https://chat.deepseek.com',
+  protocol: DEEPSEEK_PROTOCOL,
 };
 
 export class DeepSeekAdapter extends BaseWebChatAdapter {

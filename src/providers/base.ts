@@ -1,4 +1,4 @@
-import type { Page } from 'playwright';
+import type { BrowserContext, Page } from 'playwright';
 import type { ProtocolConfig } from '../network/types.js';
 
 export type InputType = 'textarea' | 'input' | 'contenteditable';
@@ -36,6 +36,21 @@ export interface ProviderConfig {
    * 由 src/network/protocols.ts 的 PROTOCOLS 提供，Step 2 才接进各 Provider CONFIG。
    */
   protocol?: ProtocolConfig;
+}
+
+/** 双轨提取结果（Step 2）：.text 为最终应返回的回复，其余字段供 Step 3 验证/调试 */
+export interface CaptureAnswerResult {
+  text: string;
+  /** 权威源：selector=选择器(影子/兜底) / network=网络(主路径) / network-fallback=网络失败回退选择器 */
+  source: 'selector' | 'network' | 'network-fallback';
+  /** 网络捕获正文（可能为空） */
+  netText?: string | null;
+  /** 选择器提取正文（兜底源） */
+  selText?: string;
+  /** 网络 vs 选择器相似度 0~1（shadow 模式记录，Step 3 双轨对照用） */
+  similarity?: number;
+  /** 网络捕获错误信息（primary 模式回退时发生） */
+  netError?: string;
 }
 
 export interface WaitOptions {
@@ -84,6 +99,25 @@ export interface ProviderAdapter {
    * 提取回复。复制按钮 + 剪贴板优先，DOM + turndown fallback。
    */
   extractResponse(page: Page): Promise<string>;
+
+  /**
+   * 网络捕获：在 sendPrompt 之前挂 ResponseListener（Step 2）。
+   * 配置驱动：仅当 config.protocol 存在且 NETWORK_CAPTURE 非 off 时生效。
+   */
+  beginNetworkCapture?(context: BrowserContext): void;
+
+  /**
+   * 双轨提取（Step 2）：网络捕获 + 选择器兜底，按 NETWORK_CAPTURE 模式选权威源。
+   * - shadow（默认）：选择器为权威，网络结果仅记录相似度供 Step 3 验证
+   * - primary：网络为权威，失败/空则回退选择器
+   * - off：等价于 extractResponse
+   * @returns CaptureAnswerResult（.text 为最终应返回的回复）
+   */
+  captureAnswer?(
+    page: Page,
+    context: BrowserContext,
+    opts?: { netTimeoutMs?: number },
+  ): Promise<CaptureAnswerResult>;
 
   /**
    * 检查 Session 是否仍然有效（在线状态探测）。

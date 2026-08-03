@@ -1,5 +1,6 @@
 import { ProviderConfig } from './base.js';
 import { BaseWebChatAdapter } from './BaseWebChatAdapter.js';
+import { CHATGPT_PROTOCOL } from '../network/protocols.js';
 
 /**
  * ChatGPT 适配器。
@@ -28,6 +29,7 @@ const CONFIG: ProviderConfig = {
   // 水合等待窗口，避免 React 未挂监听时写入空消息
   readyDelayMs: 2000,
   loginUrl: 'https://chatgpt.com/auth',
+  protocol: CHATGPT_PROTOCOL,
 };
 
 export class ChatGptAdapter extends BaseWebChatAdapter {

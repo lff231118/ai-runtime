@@ -96,7 +96,7 @@ export const CHATGPT_PROTOCOL: ProtocolConfig = {
 export const GEMINI_PROTOCOL: ProtocolConfig = {
   type: 'http-json',
   host: 'gemini.google.com',
-  pathnamePattern: /^\/_BardChatUi\/data\/[^/]+\/StreamGenerate$/,
+  pathnamePattern: /^\/_\/BardChatUi\/data\/[^/]+\/StreamGenerate$/,
   // 无显式结束标记 → 靠连接关闭判定（response.text() resolve 即完整）
   contentExtractor: geminiContentExtractor,
   chunkMode: 'cumulative',

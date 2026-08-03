@@ -1,5 +1,6 @@
 import { ProviderConfig } from './base.js';
 import { BaseWebChatAdapter } from './BaseWebChatAdapter.js';
+import { GEMINI_PROTOCOL } from '../network/protocols.js';
 
 /**
  * Gemini 适配器。
@@ -29,6 +30,7 @@ const CONFIG: ProviderConfig = {
   copyButtonSelector: '',
   responseContainerSelector: '.model-response-text',
   loginUrl: 'https://accounts.google.com',
+  protocol: GEMINI_PROTOCOL,
 };
 
 export class GeminiAdapter extends BaseWebChatAdapter {

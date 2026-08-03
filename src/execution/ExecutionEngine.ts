@@ -14,9 +14,11 @@ export class ExecutionEngine {
     const page = await ctx.newPage();
     try {
       await adapter.openNewChat(page);
+      adapter.beginNetworkCapture?.(ctx); // Step 2：sendPrompt 之前挂网络监听
       await adapter.sendPrompt(page, prompt); // 内部判断 input/textarea vs contenteditable
       await adapter.waitForResponse(page); // 三信号 A/B/C 共识判断
-      return await adapter.extractResponse(page); // 复制按钮优先，DOM fallback
+      const result = await adapter.captureAnswer?.(page, ctx); // Step 2：双轨提取（网络 + 选择器兜底）
+      return result ? result.text : await adapter.extractResponse(page);
     } finally {
       await page.close();
     }

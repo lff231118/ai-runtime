@@ -1,5 +1,6 @@
 import { ProviderConfig } from './base.js';
 import { BaseWebChatAdapter } from './BaseWebChatAdapter.js';
+import { CLAUDE_PROTOCOL } from '../network/protocols.js';
 
 /**
  * Claude 适配器。
@@ -31,6 +32,7 @@ const CONFIG: ProviderConfig = {
   // 水合等待窗口，避免 React 未挂监听时写入空消息
   readyDelayMs: 2000,
   loginUrl: 'https://claude.ai/login',
+  protocol: CLAUDE_PROTOCOL,
 };
 
 export class ClaudeAdapter extends BaseWebChatAdapter {

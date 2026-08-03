@@ -1,0 +1,107 @@
+/**
+ * Context 级别响应监听器（提案 §1.2 / §2.1）。
+ *
+ * 不在每个 page 上单独挂，而是挂到 BrowserContext：
+ *   - 新增 Provider 只需注册 URL 匹配规则 + protocol 配置，不重复接线；
+ *   - P6 多 Provider 并行时，每个 Provider 独立 context，`context.on('response')` 天然只看本 context 流量。
+ *
+ * 匹配策略（并发安全，提案 §2.1）：
+ *   host + pathname 正则 + POST + 时间窗内「取第一个」匹配响应。
+ * 挂监听时机必须早于 sendPrompt（captureResponse 内部先 attach 再发送），避免竞态丢失首响应。
+ *
+ * 捕获实现：Playwright 原生 `page.on('response')` + `response.text()`（对 fetch/xhr 一视同仁，
+ * 已实测，见提案 §5）。**不用**页面内 monkey-patch，**不用** CDP Fetch 域。
+ * 注意：`response.text()` 只在流关闭后 resolve，且必须在 response 事件回调里**立刻**发起，
+ * 晚了遇到导航会报 "Response body is not available for a response that was navigated away from"。
+ */
+
+import { BrowserContext, Response } from 'playwright';
+import { ProtocolConfig } from './types.js';
+import { parseProtocol } from './parsers.js';
+
+/** 单次响应体大小上限（提案 §3：长回复 SSE 累积），超限视为异常中断 */
+const MAX_BODY_BYTES = 10 * 1024 * 1024;
+
+export class ResponseListener {
+  private matched = false;
+  private settled = false;
+  private resolveFn!: (text: string) => void;
+  private rejectFn!: (err: Error) => void;
+  private readonly promise: Promise<string>;
+
+  constructor(private readonly cfg: ProtocolConfig) {
+    this.promise = new Promise<string>((res, rej) => {
+      this.resolveFn = res;
+      this.rejectFn = rej;
+    });
+  }
+
+  /** 挂到 context（在 sendPrompt 之前调用） */
+  attach(context: BrowserContext): void {
+    context.on('response', this.onResponse);
+  }
+
+  /** 移除监听，避免泄漏到下一次 capture */
+  detach(context: BrowserContext): void {
+    context.off('response', this.onResponse);
+  }
+
+  private readonly onResponse = async (response: Response): Promise<void> => {
+    if (this.matched || this.settled) return; // 只取时间窗内第一个匹配
+    if (!this.matches(response)) return;
+    this.matched = true;
+
+    try {
+      const body = await response.text(); // 必须立刻发起，防 navigated-away
+      if (body.length > MAX_BODY_BYTES) {
+        this.fail(new Error(`response body too large (${body.length} > ${MAX_BODY_BYTES})`));
+        return;
+      }
+      const result = parseProtocol(this.cfg, body);
+      if (result.parseError) {
+        // 类型 X（我方解析问题）：页面已渲染完整，仍返回尽力文本，交由上层 fallback 判定
+        this.resolveFn(result.text);
+        return;
+      }
+      this.resolveFn(result.text);
+    } catch (err) {
+      // 类型 Y（对方真中断）：流中途断线 / reset / loadingFailed → response.text() 抛错
+      this.fail(err instanceof Error ? err : new Error(String(err)));
+    }
+  };
+
+  private fail(err: Error): void {
+    if (this.settled) return;
+    this.settled = true;
+    this.rejectFn(err);
+  }
+
+  private matches(response: Response): boolean {
+    let url: URL;
+    try {
+      url = new URL(response.url());
+    } catch {
+      return false;
+    }
+    const hostOk =
+      typeof this.cfg.host === 'string' ? url.host === this.cfg.host : this.cfg.host.test(url.host);
+    if (!hostOk) return false;
+    if (!this.cfg.pathnamePattern.test(url.pathname)) return false;
+    if (response.request().method() !== 'POST') return false;
+    return true;
+  }
+
+  /** 等待完成（带超时）；超时抛错，由调用方按 §4 判定树决定 fallback 或重试 */
+  waitForComplete(timeoutMs = 120_000): Promise<string> {
+    if (!timeoutMs || timeoutMs <= 0) return this.promise;
+    return Promise.race([
+      this.promise,
+      new Promise<string>((_, rej) =>
+        setTimeout(
+          () => rej(new Error(`ResponseListener timeout after ${timeoutMs}ms (未收到结束标记)`)),
+          timeoutMs,
+        ),
+      ),
+    ]);
+  }
+}

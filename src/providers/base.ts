@@ -1,4 +1,5 @@
 import type { Page } from 'playwright';
+import type { ProtocolConfig } from '../network/types.js';
 
 export type InputType = 'textarea' | 'input' | 'contenteditable';
 
@@ -30,6 +31,11 @@ export interface ProviderConfig {
   readyDelayMs?: number;
   /** 登录页 URL 片段，用于在线状态探测判断是否跳登录页 */
   loginUrl?: string;
+  /**
+   * 网络层监听协议配置（提案 §2.2）。可选：未配置则 captureResponse 走选择器 fallback。
+   * 由 src/network/protocols.ts 的 PROTOCOLS 提供，Step 2 才接进各 Provider CONFIG。
+   */
+  protocol?: ProtocolConfig;
 }
 
 export interface WaitOptions {

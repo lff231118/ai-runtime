@@ -5,8 +5,8 @@
  *   —— 控制调用频次，降低触发风控/验证码的概率（原 20 次集中在同一 session 易撞限流）。
  *
  *   Provider：qwen / deepseek / claude / chatgpt / gemini
- *   prompt ：mid（"请用 200 字左右简要解释光合作用…"），引导模型生成中等长度回复，
- *            既能验证网络流式捕获，又不至于太长导致超时/风控。
+ *   prompt ：每轮从 QUESTION_BANK（15 道不同主题）随机洗牌弹出，单次运行内不重复，
+ *            避免反复发送同一道题被风控识别为机器人。题目均引导生成中等长度回复。
  *   模式    ：NETWORK_CAPTURE=shadow（默认；选择器权威，网络仅记相似度）
  *
  * 为什么不直接用 ExecutionEngine.execute()？
@@ -57,12 +57,40 @@ const OUT_JSON = path.resolve(__dirname, '../../data/step3-dual-track.json');
 const PROVIDERS = ['qwen', 'deepseek', 'claude', 'chatgpt', 'gemini'] as const;
 type ProviderName = (typeof PROVIDERS)[number];
 
-const PROMPTS: Record<'mid', string> = {
-  mid: '请用 200 字左右简要解释光合作用的主要过程，包括光反应和暗反应。',
-};
-type PromptType = keyof typeof PROMPTS;
-const PROMPT_TYPES: PromptType[] = ['mid'];
-const ROUNDS = [1] as const;
+// 题目库：不同主题、各自引导生成约 200 字回复。每轮运行从本库随机洗牌弹出，
+// 单次运行内不重复（同一次复测不会连发同一道题）。也可跨次运行自然随机。
+const QUESTION_BANK: string[] = [
+  '请用 200 字左右简要解释光合作用的主要过程，包括光反应和暗反应。',
+  '用约 200 字说明为什么白天的天空是蓝色的，提到瑞利散射。',
+  '用 200 字左右介绍第二次世界大战爆发的主要原因，列举两个关键点。',
+  '请用 200 字简要说明互联网的基本工作原理，包括数据包与路由。',
+  '用 200 字左右解释为什么海水是咸的，涉及河流搬运与蒸发。',
+  '请用约 200 字说明疫苗是如何让人体产生免疫保护的。',
+  '用 200 字左右简要解释区块链的基本工作原理与去中心化含义。',
+  '请用 200 字说明蜜蜂在生态系统中的作用，尤其对植物授粉的意义。',
+  '用约 200 字解释地震是怎么形成的，涉及板块运动。',
+  '请用 200 字左右说明咖啡因是如何影响人体中枢神经系统的。',
+  '用 200 字简要解释气候变化的主要人为原因，包括温室气体。',
+  '请用约 200 字介绍心理学中的"首因效应"，并举一例。',
+  '用 200 字左右说明为什么地球上会有春夏秋冬四季变化。',
+  '请用 200 字简要解释通货膨胀是什么，以及它如何影响物价。',
+  '用约 200 字说明巴洛克音乐的主要特点，可以提到复调与通奏低音。',
+];
+
+// 洗牌后的题目队列：每轮运行重新洗牌，弹出即消耗，空了再洗一副（避免单次运行内重复）。
+let questionQueue: number[] = [];
+function refillQueue(): void {
+  questionQueue = QUESTION_BANK.map((_, i) => i);
+  for (let i = questionQueue.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [questionQueue[i], questionQueue[j]] = [questionQueue[j], questionQueue[i]];
+  }
+}
+function nextQuestion(): { text: string; tag: string } {
+  if (questionQueue.length === 0) refillQueue();
+  const idx = questionQueue.pop()!;
+  return { text: QUESTION_BANK[idx], tag: `Q${String(idx + 1).padStart(2, '0')}` };
+}
 
 // 允许通过环境变量 PROVIDERS=deepseek,gemini 只跑指定 Provider（更新登录态后单独复测用）。
 // 不设置则跑全部 5 家。非法或空值回退到全量。
@@ -102,7 +130,8 @@ type NetStatus = 'ok' | 'miss' | 'error';
 
 interface Step3Record {
   provider: string;
-  promptType: PromptType;
+  promptType: string; // 题目标签，如 Q03
+  promptText?: string; // 本轮实际发送的题目（验证用，且确认每轮不同）
   round: number;
   ts: string;
   status: Status;
@@ -128,13 +157,14 @@ async function runOnce(
   adapter: ProviderAdapter,
   ctx: BrowserContext,
   provider: ProviderName,
-  promptType: PromptType,
+  promptText: string,
+  promptTag: string,
   round: number,
 ): Promise<Step3Record> {
-  const prompt = PROMPTS[promptType];
   const base: Omit<Step3Record, 'status'> = {
     provider,
-    promptType,
+    promptType: promptTag,
+    promptText,
     round,
     ts: new Date().toISOString(),
   };
@@ -163,7 +193,7 @@ async function runOnce(
     }
 
     adapter.beginNetworkCapture?.(ctx); // sendPrompt 之前挂监听
-    await adapter.sendPrompt(page, prompt);
+    await adapter.sendPrompt(page, promptText);
     // 单 prompt（约 200 字回复）流式输出有限，120s 充裕，避免回复未出完就关页面。
     const waitMs = 120_000;
     await adapter.waitForResponse(page, { timeoutMs: waitMs });
@@ -306,29 +336,29 @@ async function main(): Promise<void> {
       }
     }
 
-    for (const promptType of PROMPT_TYPES) {
-      for (const round of ROUNDS) {
-        let rec: Step3Record;
-        if (!ctx) {
-          rec = {
-            provider,
-            promptType,
-            round,
-            ts: new Date().toISOString(),
-            status: 'LOGIN_EXPIRED',
-            note: ctxErr ? `storageState load failed: ${ctxErr}` : 'storageState missing',
-          };
-        } else {
-          const adapter = ADAPTERS[provider]();
-          rec = await runOnce(adapter, ctx, provider, promptType, round);
-        }
-        records.push(rec);
-        printRow(rec);
-
-        // 反风控：每次调用之间随机 3~8s。
-        if (!firstCall) await sleep(rand34s());
-        firstCall = false;
+    for (const promptType of [nextQuestion()]) {
+      const round = 1;
+      let rec: Step3Record;
+      if (!ctx) {
+        rec = {
+          provider,
+          promptType: promptType.tag,
+          promptText: promptType.text,
+          round,
+          ts: new Date().toISOString(),
+          status: 'LOGIN_EXPIRED',
+          note: ctxErr ? `storageState load failed: ${ctxErr}` : 'storageState missing',
+        };
+      } else {
+        const adapter = ADAPTERS[provider]();
+        rec = await runOnce(adapter, ctx, provider, promptType.text, promptType.tag, round);
       }
+      records.push(rec);
+      printRow(rec);
+
+      // 反风控：每次调用之间随机 3~8s。
+      if (!firstCall) await sleep(rand34s());
+      firstCall = false;
     }
 
     if (ctx) await ctx.close().catch(() => {});

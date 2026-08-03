@@ -229,7 +229,9 @@ export abstract class BaseWebChatAdapter implements ProviderAdapter {
   }
 
   async waitForResponse(page: Page, opts: WaitOptions = {}): Promise<void> {
-    const timeout = opts.timeoutMs ?? 90000;
+    // 默认 180s：慢速 Provider 生成 500 字长回复的流式输出常 >90s；
+    // 脚本侧对 long prompt 还会再显式放大（见 test-dual-track.ts）。
+    const timeout = opts.timeoutMs ?? 180_000;
     const signalA = opts.signalASelector ?? this.config.stopButtonSelector;
     const tol = opts.signalBToleranceMs ?? 1800;
 
@@ -238,7 +240,10 @@ export abstract class BaseWebChatAdapter implements ProviderAdapter {
     // 一个语焉不详的 TimeoutError；这里失败即抛出可读错误。
     if (this.config.responseContainerSelector) {
       try {
-        await page.waitForSelector(this.config.responseContainerSelector, { timeout: 45000 });
+        // 容器出现的门限随 timeout 缩放（长 prompt 给到 60s），避免长回复首 token 晚到被误判为「未发出」。
+        await page.waitForSelector(this.config.responseContainerSelector, {
+          timeout: Math.min(timeout, 60_000),
+        });
         this.dbg(`回复容器已出现：${this.config.responseContainerSelector}`);
       } catch {
         throw new Error(
@@ -288,12 +293,12 @@ export abstract class BaseWebChatAdapter implements ProviderAdapter {
                   resolve(true);
                 }
               }, 200);
-              // 内部硬超时，防止 Promise 永不 resolve
+              // 内部硬超时，防止 Promise 永不 resolve；随 timeout 缩放，避免长回复仍在流式输出时被提前放行
               setTimeout(() => {
                 clearInterval(timer);
                 obs.disconnect();
                 resolve(true);
-              }, 60000);
+              }, Math.min(timeout, 90_000));
             }),
           { sel: this.config.responseContainerSelector, tol },
           { timeout: timeout + 5000, polling: 300 },

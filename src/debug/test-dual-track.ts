@@ -124,7 +124,9 @@ async function runOnce(
 
     adapter.beginNetworkCapture?.(ctx); // sendPrompt 之前挂监听
     await adapter.sendPrompt(page, prompt);
-    await adapter.waitForResponse(page);
+    // 长 prompt 生成 500 字回复流式输出更久，显式放宽等待，避免回复未出完就关页面。
+    const waitMs = promptType === 'long' ? 240_000 : 120_000;
+    await adapter.waitForResponse(page, { timeoutMs: waitMs });
     const result: CaptureAnswerResult = await adapter.captureAnswer?.(page, ctx) ?? {
       text: await adapter.extractResponse(page),
       source: 'selector',

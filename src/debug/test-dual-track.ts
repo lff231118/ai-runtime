@@ -1,0 +1,294 @@
+/**
+ * Step 3 真机双轨对照脚本（验证网络捕获方案 vs 选择器方案的一致性）
+ * ------------------------------------------------------------------
+ * 运行矩阵：5 Provider × 2 prompt 类型 × 2 轮 = 20 次真实浏览器调用。
+ *
+ *   Provider：qwen / deepseek / claude / chatgpt / gemini
+ *   prompt ：short（"1+1等于几？"）
+ *            long （"请用 500 字左右解释光合作用…"）
+ *   模式    ：NETWORK_CAPTURE=shadow（默认；选择器权威，网络仅记相似度）
+ *
+ * 为什么不直接用 ExecutionEngine.execute()？
+ *   execute() 的返回类型是 Promise<string>，它内部调用 captureAnswer 拿到
+ *   CaptureAnswerResult（含 similarity / netText / selText / source / netError）
+ *   之后**只取 .text 返回，其余字段全部丢弃**。本脚本需要这些字段做双轨对照，
+ *   因此这里直接驱动与 execute 完全同构的 adapter 管线（openNewChat →
+ *   checkSessionValid → beginNetworkCapture → sendPrompt → waitForResponse →
+ *   captureAnswer → dispose + 关 page），从而拿到完整结果。本质上验证的就是
+ *   execute 走的同一套代码路径。
+ *   （Step 4 前置建议：把 execute 的返回类型改为 CaptureAnswerResult，让生产调用
+ *    也能透出相似度/网络文本，而不是丢弃——届时本脚本可改回调用 execute。）
+ *
+ * 失败分类（Step 4 解读数据时必须分开看，不能混为一谈）：
+ *   - LOGIN_EXPIRED   ：storageState 缺失/加载失败，或 openNewChat 后 checkSessionValid=false
+ *   - BLOCKED_SUSPECTED：selText 命中风控/验证码关键词（被限流，不是方案问题）
+ *   - ERROR           ：send/wait/capture 抛异常（导航中断、超时等），error 字段记原因
+ *   另设 netStatus（与上面正交）：ok=网络抓到 / miss=网络未抓到(协议配置疑似有误) / error=网络提取异常
+ *
+ * 反风控：每次调用之间随机 sleep 3~8s，不连续打。
+ *
+ * 运行（需在带显示器的机器上、且有 5 个 Provider 的有效 storageState）：
+ *   npx tsx src/debug/test-dual-track.ts
+ */
+import { type Browser, type BrowserContext, type Page } from 'playwright';
+import * as fs from 'node:fs';
+import * as path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+import { BrowserManager } from '../browser/BrowserManager.js';
+import { SessionManager } from '../session/SessionManager.js';
+import type { CaptureAnswerResult, ProviderAdapter } from '../providers/base.js';
+import { similarity } from '../providers/BaseWebChatAdapter.js';
+import { QwenAdapter } from '../providers/qwen.js';
+import { DeepSeekAdapter } from '../providers/deepseek.js';
+import { ClaudeAdapter } from '../providers/claude.js';
+import { ChatGptAdapter } from '../providers/chatgpt.js';
+import { GeminiAdapter } from '../providers/gemini.js';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+const OUT_JSON = path.resolve(__dirname, '../../data/step3-dual-track.json');
+
+// ---- 矩阵定义 ----
+const PROVIDERS = ['qwen', 'deepseek', 'claude', 'chatgpt', 'gemini'] as const;
+type ProviderName = (typeof PROVIDERS)[number];
+
+const PROMPTS: Record<'short' | 'long', string> = {
+  short: '1+1等于几？',
+  long: '请用 500 字左右解释光合作用的过程，包括光反应和暗反应的主要步骤。',
+};
+type PromptType = keyof typeof PROMPTS;
+const PROMPT_TYPES: PromptType[] = ['short', 'long'];
+const ROUNDS = [1, 2] as const;
+
+const ADAPTERS: Record<ProviderName, () => ProviderAdapter> = {
+  qwen: () => new QwenAdapter(),
+  deepseek: () => new DeepSeekAdapter(),
+  claude: () => new ClaudeAdapter(),
+  chatgpt: () => new ChatGptAdapter(),
+  gemini: () => new GeminiAdapter(),
+};
+
+// 风控/验证码关键词（中英文）。命中即标记 BLOCKED_SUSPECTED。
+const BLOCK_RE =
+  /captcha|verify you('| a)?re human|unusual traffic|rate[- ]?limit|too many requests|access denied|security check|robot|cloudflare|just a moment|人机验证|请完成安全验证|异常流量|请验证您是|verify it's you|防机器人/i;
+
+// ---- 结果记录 ----
+type Status = 'OK' | 'LOGIN_EXPIRED' | 'BLOCKED_SUSPECTED' | 'ERROR';
+type NetStatus = 'ok' | 'miss' | 'error';
+
+interface Step3Record {
+  provider: string;
+  promptType: PromptType;
+  round: number;
+  ts: string;
+  status: Status;
+  source?: 'selector' | 'network' | 'network-fallback';
+  similarity?: number;
+  netStatus?: NetStatus;
+  netTextLen?: number;
+  selTextLen?: number;
+  netError?: string;
+  note?: string;
+  error?: string;
+}
+
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+const rand34s = () => 3000 + Math.floor(Math.random() * 5000); // 3~8s
+
+/** 单次执行：与 ExecutionEngine.execute 同构，但透出完整 CaptureAnswerResult */
+async function runOnce(
+  adapter: ProviderAdapter,
+  ctx: BrowserContext,
+  provider: ProviderName,
+  promptType: PromptType,
+  round: number,
+): Promise<Step3Record> {
+  const prompt = PROMPTS[promptType];
+  const base: Omit<Step3Record, 'status'> = {
+    provider,
+    promptType,
+    round,
+    ts: new Date().toISOString(),
+  };
+  const page: Page = await ctx.newPage();
+  try {
+    await adapter.openNewChat(page);
+
+    // 登录态探测：未登录/跳登录页/落地页还在验证码，直接判 LOGIN_EXPIRED，
+    // 不浪费一次调用与限流预算。
+    const online = await adapter.checkSessionValid(page);
+    if (!online) {
+      return { ...base, status: 'LOGIN_EXPIRED', note: 'session invalid/interstitial on open' };
+    }
+
+    adapter.beginNetworkCapture?.(ctx); // sendPrompt 之前挂监听
+    await adapter.sendPrompt(page, prompt);
+    await adapter.waitForResponse(page);
+    const result: CaptureAnswerResult = await adapter.captureAnswer?.(page, ctx) ?? {
+      text: await adapter.extractResponse(page),
+      source: 'selector',
+    };
+    adapter.disposeNetworkCapture?.();
+
+    const selText = result.selText ?? '';
+    const netText = result.netText ?? null;
+    // 优先用 captureAnswer 内部算好的相似度；兜底调用已 export 的 similarity。
+    const sim =
+      typeof result.similarity === 'number'
+        ? result.similarity
+        : similarity(selText, netText ?? '');
+    const netStatus: NetStatus = result.netError
+      ? 'error'
+      : netText && netText.length > 0
+        ? 'ok'
+        : 'miss';
+
+    // 风控/验证码拦截：跟 netError（网络提取失败）、登录过期区分开。
+    if (BLOCK_RE.test(selText)) {
+      return {
+        ...base,
+        status: 'BLOCKED_SUSPECTED',
+        source: result.source,
+        similarity: sim,
+        netStatus,
+        netTextLen: netText?.length ?? 0,
+        selTextLen: selText.length,
+        note: 'block/captcha keywords in selText',
+      };
+    }
+
+    return {
+      ...base,
+      status: 'OK',
+      source: result.source,
+      similarity: sim,
+      netStatus,
+      netTextLen: netText?.length ?? 0,
+      selTextLen: selText.length,
+      netError: result.netError,
+    };
+  } catch (e) {
+    adapter.disposeNetworkCapture?.();
+    const msg = e instanceof Error ? e.message : String(e);
+    return { ...base, status: 'ERROR', error: msg };
+  } finally {
+    await page.close().catch(() => {});
+  }
+}
+
+function printRow(rec: Step3Record): void {
+  const tag = `[${rec.provider.padEnd(8)}] ${rec.promptType.padEnd(4)}#${rec.round}`;
+  if (rec.status === 'OK') {
+    const sim = rec.similarity != null ? `${(rec.similarity * 100).toFixed(1)}%` : 'n/a';
+    const net = rec.netStatus ?? '?';
+    console.log(
+      `  ${tag} OK     sim=${sim.padStart(6)} src=${rec.source ?? '?'} ` +
+        `netLen=${(rec.netTextLen ?? 0).toString().padStart(5)} ` +
+        `selLen=${(rec.selTextLen ?? 0).toString().padStart(5)} net=${net}`,
+    );
+  } else {
+    const extra = rec.error ? `err=${rec.error.slice(0, 80)}` : rec.note ?? '';
+    console.log(`  ${tag} ${rec.status.padEnd(16)} ${extra}`);
+  }
+}
+
+function printSummary(records: Step3Record[]): void {
+  const byStatus: Record<string, number> = {};
+  for (const r of records) byStatus[r.status] = (byStatus[r.status] ?? 0) + 1;
+
+  console.log('\n================ Step 3 汇总 ================');
+  console.log(`总调用数: ${records.length}`);
+  for (const s of ['OK', 'LOGIN_EXPIRED', 'BLOCKED_SUSPECTED', 'ERROR']) {
+    console.log(`  ${s.padEnd(16)}: ${byStatus[s] ?? 0}`);
+  }
+
+  const ok = records.filter((r) => r.status === 'OK');
+  const miss = ok.filter((r) => r.netStatus === 'miss');
+  if (ok.length) {
+    const avg = ok.reduce((a, r) => a + (r.similarity ?? 0), 0) / ok.length;
+    console.log(`\nOK 平均相似度: ${(avg * 100).toFixed(1)}%`);
+    console.log(`OK 中网络未抓到(netStatus=miss): ${miss.length} 次 —— 协议配置疑似有误，需优先排查`);
+  }
+
+  // 按 Provider 分组的相似度
+  console.log('\n按 Provider（OK 平均相似度 / miss 次数）：');
+  for (const p of PROVIDERS) {
+    const prok = ok.filter((r) => r.provider === p);
+    if (!prok.length) {
+      console.log(`  ${p.padEnd(8)}: 无 OK 数据`);
+      continue;
+    }
+    const a = prok.reduce((s, r) => s + (r.similarity ?? 0), 0) / prok.length;
+    const m = prok.filter((r) => r.netStatus === 'miss').length;
+    console.log(`  ${p.padEnd(8)}: ${(a * 100).toFixed(1)}%  (miss=${m})`);
+  }
+  console.log('=============================================');
+}
+
+async function main(): Promise<void> {
+  // 强制 shadow：本脚本只做对照，不切换权威源。
+  process.env.NETWORK_CAPTURE = process.env.NETWORK_CAPTURE || 'shadow';
+
+  const bm = new BrowserManager();
+  await bm.launch({ headless: false, stealth: true });
+  console.log('[step3] 浏览器已启动（headed）。请确保 5 个 Provider 的 storageState 有效，且代理环境就绪。');
+
+  const records: Step3Record[] = [];
+  let firstCall = true;
+
+  for (const provider of PROVIDERS) {
+    console.log(`\n===== Provider: ${provider} =====`);
+
+    const sessionFile = SessionManager.loadPath(provider);
+    const hasSession = SessionManager.exists(provider);
+    let ctx: BrowserContext | null = null;
+    let ctxErr: string | null = null;
+    if (hasSession) {
+      try {
+        ctx = await bm.newContext(sessionFile);
+      } catch (e) {
+        ctxErr = e instanceof Error ? e.message : String(e);
+      }
+    }
+
+    for (const promptType of PROMPT_TYPES) {
+      for (const round of ROUNDS) {
+        let rec: Step3Record;
+        if (!ctx) {
+          rec = {
+            provider,
+            promptType,
+            round,
+            ts: new Date().toISOString(),
+            status: 'LOGIN_EXPIRED',
+            note: ctxErr ? `storageState load failed: ${ctxErr}` : 'storageState missing',
+          };
+        } else {
+          const adapter = ADAPTERS[provider]();
+          rec = await runOnce(adapter, ctx, provider, promptType, round);
+        }
+        records.push(rec);
+        printRow(rec);
+
+        // 反风控：每次调用之间随机 3~8s。
+        if (!firstCall) await sleep(rand34s());
+        firstCall = false;
+      }
+    }
+
+    if (ctx) await ctx.close().catch(() => {});
+  }
+
+  await bm.close();
+
+  fs.mkdirSync(path.dirname(OUT_JSON), { recursive: true });
+  fs.writeFileSync(OUT_JSON, JSON.stringify(records, null, 2));
+  printSummary(records);
+  console.log(`\n[step3] JSON 已写出: ${OUT_JSON}`);
+}
+
+main().catch((e) => {
+  console.error('[step3] 致命错误：', e);
+  process.exit(1);
+});

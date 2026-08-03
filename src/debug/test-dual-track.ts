@@ -1,11 +1,12 @@
 /**
  * Step 3 真机双轨对照脚本（验证网络捕获方案 vs 选择器方案的一致性）
  * ------------------------------------------------------------------
- * 运行矩阵：5 Provider × 2 prompt 类型 × 2 轮 = 20 次真实浏览器调用。
+ * 运行矩阵：5 Provider × 1 prompt（约 200 字回答）× 1 轮 = 5 次真实浏览器调用。
+ *   —— 控制调用频次，降低触发风控/验证码的概率（原 20 次集中在同一 session 易撞限流）。
  *
  *   Provider：qwen / deepseek / claude / chatgpt / gemini
- *   prompt ：short（"1+1等于几？"）
- *            long （"请用 500 字左右解释光合作用…"）
+ *   prompt ：mid（"请用 200 字左右简要解释光合作用…"），引导模型生成中等长度回复，
+ *            既能验证网络流式捕获，又不至于太长导致超时/风控。
  *   模式    ：NETWORK_CAPTURE=shadow（默认；选择器权威，网络仅记相似度）
  *
  * 为什么不直接用 ExecutionEngine.execute()？
@@ -27,8 +28,11 @@
  *
  * 反风控：每次调用之间随机 sleep 3~8s，不连续打。
  *
- * 运行（需在带显示器的机器上、且有 5 个 Provider 的有效 storageState）：
- *   npx tsx src/debug/test-dual-track.ts
+ * 运行（需在带显示器的机器上、且有 5 个 Provider 的有效 storageState；CMD 环境示例）：
+ *   cd /d d:\vscodeworkefile\workbuddy\ai-runtime
+ *   set PATH=C:\Users\xiaoz\.workbuddy\binaries\node\versions\22.22.2;%PATH%
+ *   set AIRUNTIME_PROXY=http://127.0.0.1:7897
+ *   node_modules\.bin\tsx.cmd src\debug\test-dual-track.ts
  */
 import { type Browser, type BrowserContext, type Page } from 'playwright';
 import * as fs from 'node:fs';
@@ -53,13 +57,12 @@ const OUT_JSON = path.resolve(__dirname, '../../data/step3-dual-track.json');
 const PROVIDERS = ['qwen', 'deepseek', 'claude', 'chatgpt', 'gemini'] as const;
 type ProviderName = (typeof PROVIDERS)[number];
 
-const PROMPTS: Record<'short' | 'long', string> = {
-  short: '1+1等于几？',
-  long: '请用 500 字左右解释光合作用的过程，包括光反应和暗反应的主要步骤。',
+const PROMPTS: Record<'mid', string> = {
+  mid: '请用 200 字左右简要解释光合作用的主要过程，包括光反应和暗反应。',
 };
 type PromptType = keyof typeof PROMPTS;
-const PROMPT_TYPES: PromptType[] = ['short', 'long'];
-const ROUNDS = [1, 2] as const;
+const PROMPT_TYPES: PromptType[] = ['mid'];
+const ROUNDS = [1] as const;
 
 const ADAPTERS: Record<ProviderName, () => ProviderAdapter> = {
   qwen: () => new QwenAdapter(),
@@ -150,8 +153,8 @@ async function runOnce(
 
     adapter.beginNetworkCapture?.(ctx); // sendPrompt 之前挂监听
     await adapter.sendPrompt(page, prompt);
-    // 长 prompt 生成 500 字回复流式输出更久，显式放宽等待，避免回复未出完就关页面。
-    const waitMs = promptType === 'long' ? 240_000 : 120_000;
+    // 单 prompt（约 200 字回复）流式输出有限，120s 充裕，避免回复未出完就关页面。
+    const waitMs = 120_000;
     await adapter.waitForResponse(page, { timeoutMs: waitMs });
     const result: CaptureAnswerResult = await adapter.captureAnswer?.(page, ctx) ?? {
       text: await adapter.extractResponse(page),

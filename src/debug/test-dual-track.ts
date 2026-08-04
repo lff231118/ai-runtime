@@ -33,6 +33,13 @@
  *   set PATH=C:\Users\xiaoz\.workbuddy\binaries\node\versions\22.22.2;%PATH%
  *   set AIRUNTIME_PROXY=http://127.0.0.1:7897
  *   node_modules\.bin\tsx.cmd src\debug\test-dual-track.ts
+ *
+ * 自定义长 prompt 验证（覆盖题库，用于确认长答案下选择器是否仍完整，不截断）：
+ *   set PROVIDERS=qwen
+ *   set AIRUNTIME_PROMPT=请详细论述量子计算的基本原理，包括量子比特、叠加态、纠缠与量子门，并举例说明，字数在800字以上。
+ *   node_modules\.bin\tsx.cmd src\debug\test-dual-track.ts
+ *   —— 设了 AIRUNTIME_PROMPT 时，promptType 记 "CUSTOM"，跳过题库洗牌。
+ *   注：必须用 AIRUNTIME_PROMPT 而非 PROMPT——后者是 CMD 保留变量（控制提示符外观），设为中文会被吞掉。
  */
 import { type Browser, type BrowserContext, type Page } from 'playwright';
 import * as fs from 'node:fs';
@@ -341,7 +348,14 @@ async function main(): Promise<void> {
       }
     }
 
-    for (const promptType of [nextQuestion()]) {
+    // 自定义 prompt 覆盖：设了 AIRUNTIME_PROMPT 则跳过题库，打 "CUSTOM" 标签（长答案截断验证用）。
+    // 不用 PROMPT（CMD 保留变量，会被吞）。
+    const customPrompt = process.env.AIRUNTIME_PROMPT?.trim() || null;
+    const baseQ =
+      customPrompt != null
+        ? { text: customPrompt, tag: 'CUSTOM' as const }
+        : nextQuestion();
+    for (const promptType of [baseQ]) {
       const round = 1;
       let rec: Step3Record;
       if (!ctx) {

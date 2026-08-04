@@ -9,10 +9,12 @@
  *   host + pathname 正则 + POST + 时间窗内「取第一个」匹配响应。
  * 挂监听时机必须早于 sendPrompt（captureResponse 内部先 attach 再发送），避免竞态丢失首响应。
  *
- * 捕获实现：Playwright 原生 `page.on('response')` + `response.text()`（对 fetch/xhr 一视同仁，
- * 已实测，见提案 §5）。**不用**页面内 monkey-patch，**不用** CDP Fetch 域。
- * 注意：`response.text()` 只在流关闭后 resolve，且必须在 response 事件回调里**立刻**发起，
+ * 捕获实现：Playwright 原生 `page.on('response')` + `response.body()`（原始 Buffer 显式按 UTF-8 解码，
+ * 对 fetch/xhr 一视同仁，已实测，见提案 §5）。**不用**页面内 monkey-patch，**不用** CDP Fetch 域。
+ * 注意：`response.body()`（原始 Buffer）只在流关闭后 resolve，且必须在 response 事件回调里**立刻**发起，
  * 晚了遇到导航会报 "Response body is not available for a response that was navigated away from"。
+ * 编码策略：不依赖 Playwright 按 Content-Type charset 自动探测（claude 的 text/event-stream 缺/错 charset
+ * 时会被当 Latin-1 解码产生 ç–« 类乱码，见 probe-protocol.ts），统一用 Buffer.toString('utf8')。
  */
 
 import { BrowserContext, Response } from 'playwright';
@@ -58,7 +60,12 @@ export class ResponseListener {
     this.matchedResolveFn();
 
     try {
-      const body = await response.text(); // 必须立刻发起，防 navigated-away
+      // 显式 UTF-8 解码原始字节：绕过 Playwright 按 Content-Type charset 的解码。
+      // claude 流式响应（text/event-stream）缺/错 charset 时，response.text() 会把正确的
+      // UTF-8 字节当 Latin-1 解码，产生 ç–« 类乱码（probe-protocol.ts 已记录 claude 曾因此乱码）。
+      // response.body() 返回已解压的原始 Buffer，手动 toString('utf8') 保证全 provider 一致正确。
+      const buf = (await response.body()) ?? Buffer.alloc(0);
+      const body = buf.toString('utf8'); // 必须立刻发起，防 navigated-away
       if (body.length > MAX_BODY_BYTES) {
         this.fail(new Error(`response body too large (${body.length} > ${MAX_BODY_BYTES})`));
         return;
@@ -71,7 +78,7 @@ export class ResponseListener {
       }
       this.resolveFn(result.text);
     } catch (err) {
-      // 类型 Y（对方真中断）：流中途断线 / reset / loadingFailed → response.text() 抛错
+      // 类型 Y（对方真中断）：流中途断线 / reset / loadingFailed → response.body() 抛错
       this.fail(err instanceof Error ? err : new Error(String(err)));
     }
   };

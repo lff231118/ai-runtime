@@ -58,12 +58,56 @@ export const QWEN_PROTOCOL: ProtocolConfig = {
   encrypted: false,
 };
 
+/**
+ * deepseek 专属提取：
+ *  - 朴素 contentFieldPath='v' 会把流末尾的终止哨兵块 `{"v":"FINISHED"}` 一并拼进正文；
+ *    primary 模式下 netText 即生产输出，必须滤掉该哨兵，否则用户会看到答案末尾挂着 "FINISHED"。
+ *  - **首字丢失根因**：deepseek 流首块是 object-v 帧
+ *    `{"v":{"response":{"fragments":[{content:"<种子正文>"}]}}}`，其 `v` 为对象（非字符串），
+ *    朴素逻辑把这类帧当成「非内容」丢弃 → 首块正文（如「秋天」）丢失，表现为「首字没、其余全在」。
+ *    故 object-v 帧需额外抽取 `response.fragments[].content` 作为种子正文。
+ *  - **位置守卫（结构性防护，Claude 建议）**：object-v 帧的种子抽取只允许在「尚未输出任何 string-v 增量」
+ *    时发生（即流刚开始、还在读种子帧阶段）；一旦已经输出过 string-v 增量，后续任何 object-v 帧一律丢弃，
+ *    不再看它是否含 fragments。这样即使将来出现周期性快照式 object-v 帧，也会被位置限制挡住，
+ *    不依赖「当前样本只有 1 个 object-v 帧」的运气，避免重复计数。
+ *    parseSSE 同步执行、单线程，无并发问题；每次 parseProtocol 入口 reset（见 resetDeepseekSeedState）。
+ */
+// deepseek 流位置守卫状态：是否已输出过 string-v 增量。
+let _dsStringVSeen = false;
+
+/** parseProtocol 入口调用，重置位置守卫状态 */
+export function resetDeepseekSeedState(): void {
+  _dsStringVSeen = false;
+}
+
+export function deepseekContentExtractor(chunk: any): string | null {
+  const v = chunk?.v;
+  if (typeof v === 'string') {
+    if (v === 'FINISHED') return null; // 终止哨兵，丢弃
+    _dsStringVSeen = true; // 进入增量阶段（位置守卫失效）
+    return v;
+  }
+  // object-v 帧（含 fragments 首块）：仅在尚未输出任何 string-v 增量时抽取（种子阶段）
+  if (v && typeof v === 'object') {
+    if (_dsStringVSeen) return null; // 位置守卫：增量阶段后的 object-v 帧一律丢弃，防快照重复
+    const frags = (v as any).response?.fragments;
+    if (Array.isArray(frags)) {
+      return frags.map((f: any) => (typeof f?.content === 'string' ? f.content : '')).join('');
+    }
+    return null;
+  }
+  return null;
+}
+
 export const DEEPSEEK_PROTOCOL: ProtocolConfig = {
   type: 'http-sse',
   host: 'chat.deepseek.com',
   pathnamePattern: /^\/api\/v0\/chat\/completion/,
   endMarker: /^event:\s*close/m,
   contentFieldPath: 'v',
+  contentExtractor: deepseekContentExtractor,
+  // 位置守卫状态需在每次解析入口重置（同步、单线程，parseProtocol 内部调用）
+  resetExtractor: resetDeepseekSeedState,
   chunkMode: 'delta',
   requestBodyHasPrompt: true,
   encrypted: false,

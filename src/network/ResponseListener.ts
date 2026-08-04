@@ -9,12 +9,12 @@
  *   host + pathname 正则 + POST + 时间窗内「取第一个」匹配响应。
  * 挂监听时机必须早于 sendPrompt（captureResponse 内部先 attach 再发送），避免竞态丢失首响应。
  *
- * 捕获实现：Playwright 原生 `page.on('response')` + `response.body()`（原始 Buffer 显式按 UTF-8 解码，
+ * 捕获实现：Playwright 原生 `context.on('response')` + `response.body()`（原始 Buffer 显式按 UTF-8 解码，
  * 对 fetch/xhr 一视同仁，已实测，见提案 §5）。**不用**页面内 monkey-patch，**不用** CDP Fetch 域。
- * 注意：`response.body()`（原始 Buffer）只在流关闭后 resolve，且必须在 response 事件回调里**立刻**发起，
- * 晚了遇到导航会报 "Response body is not available for a response that was navigated away from"。
  * 编码策略：不依赖 Playwright 按 Content-Type charset 自动探测（claude 的 text/event-stream 缺/错 charset
  * 时会被当 Latin-1 解码产生 ç–« 类乱码，见 probe-protocol.ts），统一用 Buffer.toString('utf8')。
+ * ⚠️ 首字丢失根因已定位为 deepseek 协议解析层（object-v 种子帧被丢弃，见 protocols.ts），
+ *    与「读 body 时机」无关 —— 故此处保持简单的内联 `await response.body()`，不做延迟/等关闭读取。
  */
 
 import { BrowserContext, Response } from 'playwright';
@@ -60,12 +60,10 @@ export class ResponseListener {
     this.matchedResolveFn();
 
     try {
-      // 显式 UTF-8 解码原始字节：绕过 Playwright 按 Content-Type charset 的解码。
-      // claude 流式响应（text/event-stream）缺/错 charset 时，response.text() 会把正确的
-      // UTF-8 字节当 Latin-1 解码，产生 ç–« 类乱码（probe-protocol.ts 已记录 claude 曾因此乱码）。
-      // response.body() 返回已解压的原始 Buffer，手动 toString('utf8') 保证全 provider 一致正确。
+      // 显式 UTF-8 解码原始字节：绕过 Playwright 按 Content-Type charset 的解码（claude 乱码修复）。
+      // 首字丢失根因在协议解析层（object-v 种子帧），与读 body 时机无关，故此处直接内联读取即可。
       const buf = (await response.body()) ?? Buffer.alloc(0);
-      const body = buf.toString('utf8'); // 必须立刻发起，防 navigated-away
+      const body = buf.toString('utf8');
       if (body.length > MAX_BODY_BYTES) {
         this.fail(new Error(`response body too large (${body.length} > ${MAX_BODY_BYTES})`));
         return;
@@ -122,7 +120,8 @@ export class ResponseListener {
 
   /**
    * 等待响应体读取完成并返回正文（不消费监听）。
-   * 流关闭 / 命中 endMarker 即 promise resolve；超时、被拒、或拿到空文本均返回 null。
+   * onResponse 内已内联读取并解析完成，流关闭 / 命中 endMarker 即 promise resolve；
+   * 超时、被拒、或拿到空文本均返回 null。
    * 空文本视为「网络层解析失效」——信号 C 据此优雅降级回 DOM 信号 A/B，而非采信空答案。
    */
   waitCompleteText(timeoutMs: number): Promise<string | null> {

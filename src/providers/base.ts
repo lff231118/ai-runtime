@@ -3,6 +3,9 @@ import type { ProtocolConfig } from '../network/types.js';
 
 export type InputType = 'textarea' | 'input' | 'contenteditable';
 
+/** 网络层捕获模式（Step 4 分阶段灰度）：off=不捕获 / shadow=选择器权威(默认) / primary=网络权威 */
+export type CaptureMode = 'off' | 'shadow' | 'primary';
+
 export interface ProviderConfig {
   name: string;
   homeUrl: string;
@@ -36,6 +39,12 @@ export interface ProviderConfig {
    * 由 src/network/protocols.ts 的 PROTOCOLS 提供，Step 2 才接进各 Provider CONFIG。
    */
   protocol?: ProtocolConfig;
+  /**
+   * 网络层捕获模式覆盖（Step 4 分阶段灰度）：off | shadow | primary。
+   * 不设则回落全局 NETWORK_CAPTURE 环境变量（默认 shadow）；
+   * 显式设置后覆盖全局，实现按 provider 灰度翻 primary 而不影响其余 provider。
+   */
+  captureMode?: CaptureMode;
 }
 
 /** 双轨提取结果（Step 2）：.text 为最终应返回的回复，其余字段供 Step 3 验证/调试 */

@@ -1,5 +1,5 @@
 import type { BrowserContext, Page } from 'playwright';
-import { ProviderAdapter, ProviderConfig, WaitOptions, type CaptureAnswerResult } from './base.js';
+import { ProviderAdapter, ProviderConfig, WaitOptions, type CaptureAnswerResult, type CaptureMode } from './base.js';
 import { ResponseExtractor } from '../extractor/ResponseExtractor.js';
 import { ResponseListener } from '../network/ResponseListener.js';
 
@@ -351,8 +351,16 @@ export abstract class BaseWebChatAdapter implements ProviderAdapter {
   private netListener: ResponseListener | null = null;
   private netCtx: BrowserContext | null = null;
 
-  /** NETWORK_CAPTURE 模式：off | shadow(默认) | primary */
-  private resolveCaptureMode(): 'off' | 'shadow' | 'primary' {
+  /**
+   * 网络层捕获模式：off | shadow(默认) | primary。
+   * 优先级：provider.config.captureMode（显式覆盖） > 全局 NETWORK_CAPTURE 环境变量（默认 shadow）。
+   * 阶段1只给 deepseek/qwen 设 captureMode='primary'，claude/gemini 不设 → 继续读全局默认 shadow。
+   */
+  private resolveCaptureMode(): CaptureMode {
+    const override = this.config.captureMode;
+    if (override === 'off' || override === 'shadow' || override === 'primary') {
+      return override;
+    }
     const raw = (process.env.NETWORK_CAPTURE || 'shadow').toLowerCase();
     if (raw === 'off' || raw === 'primary') return raw;
     return 'shadow';
@@ -428,7 +436,9 @@ export abstract class BaseWebChatAdapter implements ProviderAdapter {
     // - primary：网络是权威输出，需要等流式完整，保留较长超时（显式传入可覆盖）。
     const netTimeoutMs = opts.netTimeoutMs ?? (mode === 'shadow' ? SHADOW_NET_TIMEOUT_MS : 120_000);
     const net = await this.awaitNetworkCapture(netTimeoutMs);
-    const sim = similarity(selText, net.text ?? '');
+    // 归一行尾（\r\n ↔ \n）后再比相似度：选择器文本（innerText）带 \r，网络流纯 \n，
+    // 字面字节差会无谓压低相似度、掩盖真实内容分歧。
+    const sim = similarity(selText.replace(/\r/g, ''), (net.text ?? '').replace(/\r/g, ''));
     this.dbg(
       `[capture] mode=${mode} 选择器 len=${selText.length} 网络 len=${(net.text ?? '').length} 相似度=${(sim * 100).toFixed(1)}%`,
     );

@@ -56,6 +56,7 @@ function matchesEndMarker(body: string, endMarker?: string | RegExp): boolean {
  * 因此 chatgpt 的 `data: [DONE]`、deepseek 的 `event: close` 都能被 endMarker 命中）。
  */
 export function parseSSE(cfg: ProtocolConfig, body: string): ParseResult {
+  cfg.resetExtractor?.(); // 有状态提取器入口重置（如 deepseek 位置守卫）
   let acc = '';
   let cum = '';
   let first = true;

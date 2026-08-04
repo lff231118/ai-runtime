@@ -55,6 +55,13 @@ export interface ProtocolConfig {
    */
   contentExtractor?: (chunk: any) => string | null;
 
+  /**
+   * 有状态提取器的重置钩子（可选）。当 contentExtractor 依赖跨块位置状态
+   * （如 deepseek 的「object-v 种子帧仅在增量阶段前抽取」位置守卫）时，
+   * 必须在每次 parseProtocol 入口调用此钩子重置状态。parseSSE 自动在循环前调用。
+   */
+  resetExtractor?: () => void;
+
   chunkMode: ChunkMode;
 
   contentGuard?: ContentGuard;

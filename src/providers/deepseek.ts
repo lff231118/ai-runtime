@@ -30,6 +30,8 @@ const CONFIG: ProviderConfig = {
   responseContainerSelector: '.ds-markdown.ds-assistant-message-main-content',
   loginUrl: 'https://chat.deepseek.com',
   protocol: DEEPSEEK_PROTOCOL,
+  // Step 4 阶段1：deepseek 网络层已验证可翻 primary（信号C happy path，selText 34→249、similar度 1.4%→92%~100%），显式覆盖。
+  captureMode: 'primary',
 };
 
 export class DeepSeekAdapter extends BaseWebChatAdapter {

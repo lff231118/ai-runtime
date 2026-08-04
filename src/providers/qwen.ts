@@ -41,6 +41,8 @@ const CONFIG: ProviderConfig = {
   responseContainerSelector: '.qwen-chat-message-assistant .custom-qwen-markdown',
   loginUrl: 'https://chat.qwen.ai',
   protocol: QWEN_PROTOCOL,
+  // Step 4 阶段1：qwen 短/长 prompt 均验证完整（mid+long 双验证，相似度 1.0/91.6%），显式覆盖翻 primary。
+  captureMode: 'primary',
 };
 
 export class QwenAdapter extends BaseWebChatAdapter {

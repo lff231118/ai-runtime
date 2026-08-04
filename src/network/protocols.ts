@@ -8,11 +8,13 @@
  *   - qwen      http-sse   endMarker="status":"finished"   chunkMode=delta  phase:thinking_summary 需过滤
  *   - deepseek  http-sse   endMarker=event: close         chunkMode=delta(自定义 {v:...} APPEND)
  *   - claude    http-sse   endMarker=message_stop         chunkMode=delta  delta.type=thinking_delta 需过滤
- *   - chatgpt   http-sse   endMarker=[DONE]               chunkMode=delta(自定义 v.message.content.parts)
+ *   - chatgpt   http-sse   endMarker=[DONE]               chunkMode=delta(JSON-patch 流式，contentExtractor 专用)
  *   - gemini    http-json  endMarker=无(靠连接关闭)        chunkMode=cumulative ⚠️ googleChunk 私有分块
  *
- * ⚠️ claude / chatgpt 的 contentFieldPath 与 chunkMode 来自旧裸 CDP 侦察（结构可靠），
- *    但须 Step 2 在有显示环境用新链路（response.text()）复验解码与 pathname。
+ * ⚠️ chatgpt 旧配置 contentFieldPath='v.message.content.parts' 来自旧裸 CDP 侦察；真机抓包
+ *    （capture-chatgpt-raw.ts）实证其结构为 JSON-patch 流式（v 为字符串片段或 patch 数组），
+ *    v.message.content.parts 实际仅在空骨架块出现 → 改为 contentExtractor 专用提取（见下）。
+ *    claude 的 contentFieldPath 已据真机复验正确。
  */
 
 import { ProtocolConfig } from './types.js';
@@ -82,12 +84,38 @@ export const CLAUDE_PROTOCOL: ProtocolConfig = {
   encrypted: false,
 };
 
+/**
+ * chatgpt 专用提取：其 /backend-api/f/conversation 是 JSON-patch 流式协议，
+ * 与「contentFieldPath 指向固定嵌套字段」的常规 delta 协议不同，不能用 getByPath。
+ *
+ * 真实结构（capture-chatgpt-raw.ts 抓包实证，data/protocol-probe/chatgpt-raw-dump.txt）：
+ *   - 文本片段以两种形态出现：
+ *     1) {"p":"/message/content/parts/0","o":"append","v":"<文本>"} —— 显式 patch op
+ *     2) {"v":"<文本>"} —— 续传块（p 继承上一次 append 目标，v 为纯字符串）
+ *   - 骨架 / 状态块则是 {"v":{message:{...}}}（v 为对象）或 patch 数组里混有 status 等替换 op。
+ *
+ * 规则：chunk.v 为字符串 → 即文本片段；chunk.v 为 patch 数组 → 仅取 o==="append" 且 v 为字符串的 op；
+ *      其余（v 为对象或缺失）→ null，避免把消息骨架 / 用户 input_message / 状态替换串进答案。
+ */
+function chatgptContentExtractor(chunk: any): string | null {
+  const v = chunk?.v;
+  if (typeof v === 'string') return v;
+  if (Array.isArray(v)) {
+    let s = '';
+    for (const op of v) {
+      if (op && op.o === 'append' && typeof op.v === 'string') s += op.v;
+    }
+    return s || null;
+  }
+  return null;
+}
+
 export const CHATGPT_PROTOCOL: ProtocolConfig = {
   type: 'http-sse',
   host: 'chatgpt.com',
   pathnamePattern: /^\/backend-api\/f\/conversation/,
   endMarker: '[DONE]',
-  contentFieldPath: 'v.message.content.parts',
+  contentExtractor: chatgptContentExtractor,
   chunkMode: 'delta',
   requestBodyHasPrompt: true,
   encrypted: false,

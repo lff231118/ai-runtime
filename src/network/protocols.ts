@@ -113,7 +113,11 @@ function chatgptContentExtractor(chunk: any): string | null {
 export const CHATGPT_PROTOCOL: ProtocolConfig = {
   type: 'http-sse',
   host: 'chatgpt.com',
-  pathnamePattern: /^\/backend-api\/f\/conversation/,
+  // ⚠️ 必须排除 /prepare、/init 等子路径：ResponseListener 取「时间窗内第一个匹配」的响应体，
+  // 而 chatgpt 发消息时先打 /conversation/prepare（POST）再打 /conversation（真实流），
+  // 宽松正则 /^\/backend-api\/f\/conversation/ 会同时匹配两者，导致误抓体积很小的预检响应
+  // （无 v 文本 → netStatus miss），真实流被「只取首个匹配」逻辑丢弃。精确匹配主端点，排除所有子路径。
+  pathnamePattern: /^\/backend-api\/f\/conversation(\?.*)?$/,
   endMarker: '[DONE]',
   contentExtractor: chatgptContentExtractor,
   chunkMode: 'delta',

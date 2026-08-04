@@ -6,6 +6,13 @@ import { ResponseListener } from '../network/ResponseListener.js';
 /** shadow 模式下网络捕获的有界超时：网络结果非权威，仅记相似度，不必等满 120s */
 const SHADOW_NET_TIMEOUT_MS = 15_000;
 
+/** 信号 C 早期降级探测窗：网络监听在该窗内完全没匹配到候选响应（如 chatgpt 协议 pathname 失配），立即降级回 A/B，避免空等整窗卡死。 */
+const SIGNAL_C_PROBE_MS = 10_000;
+/** 信号 C 完成等待上限（与 waitForResponse 整体 timeout 取小）。 */
+const SIGNAL_C_MAX_MS = 120_000;
+/** 信号 C 命中后，等 DOM 把最后若干 chunk 渲染收尾，避免 copyButton .last() 误命中用户气泡。 */
+const SIGNAL_C_SETTLE_MS = 1000;
+
 /**
  * 主流 Web Chat Provider 的通用实现基类。
  * 适用于 ChatGPT / Claude / Gemini 这类「contenteditable 输入框 + 停止按钮 + 复制按钮 + 文章容器」形态。
@@ -252,6 +259,29 @@ export abstract class BaseWebChatAdapter implements ProviderAdapter {
       }
     }
 
+    // ===== 信号 C（最高优先级，若启用且网络监听存活）：网络层流关闭 =====
+    // 翠花建议（happy path）：deepseek 网络层正常（FINISHED 标记确认），用网络完成的确定信号
+    // 替代误判的信号 B，修复「思考阶段 DOM 静默 >1.8s 误判完成 → 复制按钮 .last() 命中用户气泡
+    // → prompt 当成 answer」的 bug。
+    // 降级机制（用户坚持必须验证的点）：若网络层 miss（没匹配到流端点）或解析失效（空文本），
+    // 短窗探测后优雅降级回信号 A/B，绝不空等整窗卡死到 120s。
+    if (opts.useSignalC && this.netListener) {
+      const start = Date.now();
+      const matched = await this.netListener.waitMatched(SIGNAL_C_PROBE_MS);
+      if (!matched) {
+        this.dbg('信号 C：网络层在探测窗内未匹配到响应 → 降级回信号 A/B');
+      } else {
+        const remaining = Math.min(SIGNAL_C_MAX_MS, timeout - (Date.now() - start));
+        const netText = await this.netListener.waitCompleteText(Math.max(0, remaining));
+        if (netText) {
+          this.dbg(`信号 C 命中：网络流结束且拿到 ${netText.length} 字正文，采信为完成信号，跳过信号 A/B`);
+          await page.waitForTimeout(SIGNAL_C_SETTLE_MS); // 等 DOM 渲染收尾，避免 .last() 命中用户气泡
+          return;
+        }
+        this.dbg('信号 C：流未结束或网络文本为空（解析失效）→ 降级回信号 A/B');
+      }
+    }
+
     // ===== 信号 A（主）：停止生成按钮消失 / 发送按钮恢复可点 =====
     if (signalA) {
       try {
@@ -307,9 +337,6 @@ export abstract class BaseWebChatAdapter implements ProviderAdapter {
         });
     }
 
-    // ===== 信号 C（最高优先级，若可拿到）：网络层 SSE 关闭 =====
-    // 扩展点：在 sendPrompt 之前 page.on('response') 监听流式接口 finished，
-    // 一旦 response.finished 即直接采信，跳过 A/B。当前未默认启用（opts.useSignalC）。
   }
 
   async extractResponse(page: Page): Promise<string> {

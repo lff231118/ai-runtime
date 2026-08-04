@@ -196,7 +196,13 @@ async function runOnce(
     await adapter.sendPrompt(page, promptText);
     // 单 prompt（约 200 字回复）流式输出有限，120s 充裕，避免回复未出完就关页面。
     const waitMs = 120_000;
-    await adapter.waitForResponse(page, { timeoutMs: waitMs });
+    // Step 1 已验证：deepseek 启用信号 C（happy path，selText 34→249、similarity 1.4%→92%）。
+    // Step 2：chatgpt 单独验证「网络层失效时的降级机制」（netStatus: miss → 信号 C 拿不到非空文本
+    // → 优雅降级回 DOM 信号 A/B，不卡 120s）。qwen/claude/gemini 留到 Step 3 扩展。
+    await adapter.waitForResponse(page, {
+      timeoutMs: waitMs,
+      useSignalC: provider === 'deepseek' || provider === 'chatgpt',
+    });
     const result: CaptureAnswerResult = await adapter.captureAnswer?.(page, ctx) ?? {
       text: await adapter.extractResponse(page),
       source: 'selector',

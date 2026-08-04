@@ -28,11 +28,16 @@ export class ResponseListener {
   private resolveFn!: (text: string) => void;
   private rejectFn!: (err: Error) => void;
   private readonly promise: Promise<string>;
+  private readonly matchedSignal: Promise<void>;
+  private matchedResolveFn!: () => void;
 
   constructor(private readonly cfg: ProtocolConfig) {
     this.promise = new Promise<string>((res, rej) => {
       this.resolveFn = res;
       this.rejectFn = rej;
+    });
+    this.matchedSignal = new Promise<void>((res) => {
+      this.matchedResolveFn = res;
     });
   }
 
@@ -50,6 +55,7 @@ export class ResponseListener {
     if (this.matched || this.settled) return; // 只取时间窗内第一个匹配
     if (!this.matches(response)) return;
     this.matched = true;
+    this.matchedResolveFn();
 
     try {
       const body = await response.text(); // 必须立刻发起，防 navigated-away
@@ -89,6 +95,43 @@ export class ResponseListener {
     if (!this.cfg.pathnamePattern.test(url.pathname)) return false;
     if (response.request().method() !== 'POST') return false;
     return true;
+  }
+
+  /**
+   * 等待「匹配到候选响应」（不消费监听）。
+   * 超时返回 false —— 用于信号 C 早期降级判定：网络层若在探测窗内完全没匹配到流端点
+   * （如 chatgpt 协议 pathname 失配），立即降级回 DOM 信号 A/B，避免空等整窗卡死。
+   */
+  waitMatched(timeoutMs: number): Promise<boolean> {
+    if (this.matched) return Promise.resolve(true);
+    return new Promise<boolean>((resolve) => {
+      const t = setTimeout(() => resolve(false), timeoutMs);
+      this.matchedSignal.then(() => {
+        clearTimeout(t);
+        resolve(true);
+      });
+    });
+  }
+
+  /**
+   * 等待响应体读取完成并返回正文（不消费监听）。
+   * 流关闭 / 命中 endMarker 即 promise resolve；超时、被拒、或拿到空文本均返回 null。
+   * 空文本视为「网络层解析失效」——信号 C 据此优雅降级回 DOM 信号 A/B，而非采信空答案。
+   */
+  waitCompleteText(timeoutMs: number): Promise<string | null> {
+    return new Promise<string | null>((resolve) => {
+      const t = setTimeout(() => resolve(null), timeoutMs);
+      this.promise.then(
+        (text) => {
+          clearTimeout(t);
+          resolve(text && text.length > 0 ? text : null);
+        },
+        () => {
+          clearTimeout(t);
+          resolve(null);
+        },
+      );
+    });
   }
 
   /** 等待完成（带超时）；超时抛错，由调用方按 §4 判定树决定 fallback 或重试 */

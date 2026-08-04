@@ -196,13 +196,12 @@ async function runOnce(
     await adapter.sendPrompt(page, promptText);
     // 单 prompt（约 200 字回复）流式输出有限，120s 充裕，避免回复未出完就关页面。
     const waitMs = 120_000;
-    // Step 1 已验证：deepseek 启用信号 C（happy path，selText 34→249、similarity 1.4%→92%）。
-    // Step 2：chatgpt 单独验证「网络层失效时的降级机制」（netStatus: miss → 信号 C 拿不到非空文本
-    // → 优雅降级回 DOM 信号 A/B，不卡 120s）。qwen/claude/gemini 留到 Step 3 扩展。
-    await adapter.waitForResponse(page, {
-      timeoutMs: waitMs,
-      useSignalC: provider === 'deepseek' || provider === 'chatgpt',
-    });
+    // 信号 C 已在 deepseek（happy path：selText 34→249、similarity 1.4%→92%）与 chatgpt
+    // （网络层失效降级：netStatus miss → waitCompleteText 返回 null → 优雅回 DOM A/B，不卡 120s）
+    // 两条路径分别真机验证通过（commit 030b858）。Step 3 扩展到全部 provider：qwen 网络已验证可翻
+    // （happy path），claude 网络文本乱码 / gemini 登录态等问题走同一降级保险，不会因启用信号 C 而变严重。
+    // 本 toggle 翻转单独成 commit 2（扩展面风险，与核心机制的正确性风险隔离）。
+    await adapter.waitForResponse(page, { timeoutMs: waitMs, useSignalC: true });
     const result: CaptureAnswerResult = await adapter.captureAnswer?.(page, ctx) ?? {
       text: await adapter.extractResponse(page),
       source: 'selector',

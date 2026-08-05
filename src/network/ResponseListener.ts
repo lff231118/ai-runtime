@@ -20,6 +20,7 @@
 import { BrowserContext, Response } from 'playwright';
 import { ProtocolConfig } from './types.js';
 import { parseProtocol } from './parsers.js';
+import { decodeBodyBuffer } from './encoding.js';
 
 /** 单次响应体大小上限（提案 §3：长回复 SSE 累积），超限视为异常中断 */
 const MAX_BODY_BYTES = 10 * 1024 * 1024;
@@ -62,8 +63,11 @@ export class ResponseListener {
     try {
       // 显式 UTF-8 解码原始字节：绕过 Playwright 按 Content-Type charset 的解码（claude 乱码修复）。
       // 首字丢失根因在协议解析层（object-v 种子帧），与读 body 时机无关，故此处直接内联读取即可。
+      // decodeBodyBuffer 额外防御 claude 专属的「双重编码」损坏：claude 的 text/event-stream 缺/错
+      // charset 时，response.body() 返回的是「干净 UTF-8 被按 CP1252 读一遍再 UTF-8 重编码」的字节，
+      // 此处检测到特征即还原（对干净中文/英文/ASCII 是恒等变换，零副作用）。
       const buf = (await response.body()) ?? Buffer.alloc(0);
-      const body = buf.toString('utf8');
+      const body = decodeBodyBuffer(buf);
       if (body.length > MAX_BODY_BYTES) {
         this.fail(new Error(`response body too large (${body.length} > ${MAX_BODY_BYTES})`));
         return;

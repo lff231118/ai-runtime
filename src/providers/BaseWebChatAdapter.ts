@@ -354,7 +354,8 @@ export abstract class BaseWebChatAdapter implements ProviderAdapter {
   /**
    * 网络层捕获模式：off | shadow(默认) | primary。
    * 优先级：provider.config.captureMode（显式覆盖） > 全局 NETWORK_CAPTURE 环境变量（默认 shadow）。
-   * 阶段1只给 deepseek/qwen 设 captureMode='primary'，claude/gemini 不设 → 继续读全局默认 shadow。
+   * 阶段1 deepseek/qwen 设 captureMode='primary'；claude 于 2026-08-05 修复 CP1252 双重编码后翻 primary；
+   * 仅 gemini 不设 → 继续读全局默认 shadow（Google 网络风控不确定性，暂缓不阻塞）。
    */
   private resolveCaptureMode(): CaptureMode {
     const override = this.config.captureMode;

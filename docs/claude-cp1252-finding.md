@@ -184,3 +184,21 @@ content-encoding: br
 
 注：验证原始 json 不入库（`data/*.json` 保持未跟踪，与排除临时产物一致）；本 commit 同时含修复与本文档结论，故 message 记为「fix + 验证通过」。
 
+## 九、claude 翻 primary + 已知局限留痕（2026-08-05 收官）
+
+> 记录方式与 chatgpt「机器键守卫白名单、换键名静默失效」同类——均为「已知局限、非阻塞、留痕方便以后排查」。
+
+**翻 primary 决策（三方一致认可）**：Claude / 翠花 / 用户经会谈一致认为可翻。依据：
+- 修复机制安全边界扎实（恒等变换保护 + 触发条件窄 + 还原结果二次校验，见 §五）；
+- 真机复测（4 样本、2 短 2 长、覆盖跨 chunk）+ 修复安全设计，已达与 deepseek/qwen/chatgpt 同等可信度。
+
+**动作**：`src/providers/claude.ts` 的 `CONFIG` 由回落全局默认 shadow 改为显式 `captureMode: 'primary'`；`BaseWebChatAdapter.ts:357` 注释同步（claude 已翻 primary，仅 gemini 维持 shadow）。至此 deepseek/qwen/chatgpt/claude 四家全在 primary，gemini 明确跳过（Google 网络风控不确定性，不阻塞项目）。
+
+**已知局限（非阻塞，供以后排查）**：
+
+1. **修复机制类型 = B 类（模式匹配式反向还原）**：`decodeBodyBuffer` 不是「按 claude 特定协议精准解码」，而是检测「双重编码特征」（经典信号 `â€` + 「C2–FF 字符紧跟 80–BF 字符」字节对）→ 模式匹配后做 CP1252 反向映射还原。它依赖"坏掉的样子长得可识别"这一前提，属启发式还原而非确定性解码。
+
+2. **非 CJK 场景残留风险（真实存在、优先级低）**：安全阀门是「含 CJK 才采纳还原结果」。若 claude 未来某次回复是**纯非中文**却同样触发了 CDP charset 误判（如纯日语假名、韩语、或纯欧洲语言里带重音符号的字符），会因「含 CJK」阀过不了而**静默放过一次乱码**——`decodeBodyBuffer` 把损坏串原样返回。
+   - 发生概率低：claude 当前实际使用场景基本是中文对话，含 CJK 的内容几乎总能触发还原。
+   - **排查提示**：若以后某次 claude 给出非中文的乱码回复，第一反应应想到这里（而非从头排查 CDP/代理）——优先确认是否纯非 CJK 触发了安全阀遗漏。
+

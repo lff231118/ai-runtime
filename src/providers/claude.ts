@@ -33,6 +33,13 @@ const CONFIG: ProviderConfig = {
   readyDelayMs: 2000,
   loginUrl: 'https://claude.ai/login',
   protocol: CLAUDE_PROTOCOL,
+  // Step 4 翻 primary（网络文本权威）：claude 的 text/event-stream 缺 charset → CDP 默认按 Latin-1 解，
+  // 干净 UTF-8 字节被双重编码。修复见 src/network/encoding.ts 的 decodeBodyBuffer（CP1252 反向还原），
+  // 2026-08-05 已用 4 个新提示词（2 短 2 长）真机复测验证 netText 全净、跨 chunk 无回归。
+  // 已知局限（非阻塞，留痕）：decodeBodyBuffer 属 B 类模式匹配式反向还原，安全阀门为「含 CJK」；
+  // 若 claude 某次纯非中文回复（纯日语假名/韩语/带重音欧洲语言）同样触发 CDP charset 误判，
+  // 会因「含 CJK」阀过不了而静默放过一次乱码——与 chatgpt 机器键守卫白名单局限同类。
+  captureMode: 'primary',
 };
 
 export class ClaudeAdapter extends BaseWebChatAdapter {

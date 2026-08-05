@@ -166,6 +166,12 @@ export function chatgptContentExtractor(chunk: any): string | null {
   // 图片生成 tool 的元数据帧：实测为「无 p 续传块」形态（与首部文本续传块无法靠 p 区分），
   // 其 v 含机器键 aspect_ratio / prompt_image；真实文本绝不含这些键 → 精准拦截，
   // 避免 blob 混进正文（retest-b3 实测 "aspect_ratio":"16:9" 出现在 netText 开头）。
+  //
+  // ⚠️ 已知局限（结构性，非 bug）：这是「机器键白名单」而非「结构性路径过滤」——
+  //   仅认 aspect_ratio / prompt_image 两个键名。若 chatgpt 未来换键名（或把图片元数据塞进
+  //   其它字段），本守卫会**静默失效**：不报错，只会在某次真机测试 / 生产反馈里悄悄复现 b3 式
+  //   blob 泄漏。这里**没有失败告警机制**——以后若出现 netText 头部/句中混入 JSON blob，
+  //   排查时第一时间想到此处（战略上已决定不再深挖 patch 结构，接受此已知局限）。
   if (typeof v === 'string') {
     if (v.includes('aspect_ratio') || v.includes('prompt_image')) return null;
     return v;

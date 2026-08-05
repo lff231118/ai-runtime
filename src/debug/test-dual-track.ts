@@ -236,6 +236,12 @@ async function runOnce(
 
     const selText = result.selText ?? '';
     const netText = result.netText ?? null;
+    // ⚠️ 度量口径提醒（非代码 bug）：相似度 = selText vs netText。netText 设计上不收图片，
+    //   而 selText 含 chatgpt 自发插入的图片 markdown（![Image]…）。只要响应带图，相似度即被
+    //   结构性拉低（如 puretext-a 仅 0.576），与文本对错无关。
+    //   → Step 4 定的「≥0.99 达标」阈值对 chatgpt 这类会随机夹图的 provider 从来没法直接适用；
+    //     此前多轮低相似度里，有一部分可能只是此口径问题、被和真 bug 混看了。
+    //   → 若以后要把相似度用于自动化回归判定，须先剥离 selText 的图片标记再比，不能直接套现有阈值。
     // 优先用 captureAnswer 内部算好的相似度；兜底调用已 export 的 similarity。
     // 归一行尾后再比，避免 \r\n（选择器）与 \n（网络流）的字节差压低相似度。
     const sim =

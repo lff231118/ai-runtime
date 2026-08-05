@@ -62,6 +62,15 @@ export interface ProtocolConfig {
    */
   resetExtractor?: () => void;
 
+  /**
+   * 提取后清洗钩子（可选）。在 parseProtocol 返回前对拼好的正文做最终修正。
+   * 用于 chatgpt：其流把引用/生成标记以私有区(PUA)字符包裹的内联 token 嵌进正文
+   * （如 U+E200…U+E201 包裹的 `cite`/`genui` 注解）。shadow 下 selText 将其解析成干净
+   * [1] 引用；primary 下若直接采用 netText 会裸奔成乱码，且 token 跨 chunk 边界被斩断时
+   * 会造成断句损坏。此钩子按字符层稳健清洗这些 token。仅 chatgpt 设置，不污染其他 provider。
+   */
+  postProcess?: (text: string) => string;
+
   chunkMode: ChunkMode;
 
   contentGuard?: ContentGuard;

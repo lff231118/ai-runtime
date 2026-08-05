@@ -155,9 +155,15 @@ export function parseProtocol(cfg: ProtocolConfig, body: string): ParseResult {
   if (cfg.type === 'websocket') {
     return { text: '', complete: false, parseError: new Error('websocket 本期暂缓（需 CDP Network 域）') };
   }
+  let result: ParseResult;
   if (cfg.type === 'http-json') {
-    if (cfg.googleChunk) return parseGoogleChunk(cfg, body);
-    return parseOneShot(cfg, body);
+    result = cfg.googleChunk ? parseGoogleChunk(cfg, body) : parseOneShot(cfg, body);
+  } else {
+    result = parseSSE(cfg, body);
   }
-  return parseSSE(cfg, body);
+  // 提取后清洗（如 chatgpt 内联注解 token）。单一收口点，对所有 type 统一生效。
+  if (cfg.postProcess && result.text) {
+    result.text = cfg.postProcess(result.text);
+  }
+  return result;
 }

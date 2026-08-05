@@ -129,29 +129,105 @@ export const CLAUDE_PROTOCOL: ProtocolConfig = {
 };
 
 /**
- * chatgpt 专用提取：其 /backend-api/f/conversation 是 JSON-patch 流式协议，
- * 与「contentFieldPath 指向固定嵌套字段」的常规 delta 协议不同，不能用 getByPath。
- *
- * 真实结构（capture-chatgpt-raw.ts 抓包实证，data/protocol-probe/chatgpt-raw-dump.txt）：
- *   - 文本片段以两种形态出现：
+ * chatgpt 专用提取（JSON-patch 流式，不能用 getByPath）：
+ *   - 文本片段两种形态：
  *     1) {"p":"/message/content/parts/0","o":"append","v":"<文本>"} —— 显式 patch op
- *     2) {"v":"<文本>"} —— 续传块（p 继承上一次 append 目标，v 为纯字符串）
- *   - 骨架 / 状态块则是 {"v":{message:{...}}}（v 为对象）或 patch 数组里混有 status 等替换 op。
+ *     2) {"v":"<文本>"} —— 续传块（p 继承上一次 append 目标）
+ *   - 骨架 / 状态块：{"v":{message:{...}}}（v 为对象）或 patch 数组里混有 status 等替换 op。
  *
- * 规则：chunk.v 为字符串 → 即文本片段；chunk.v 为 patch 数组 → 仅取 o==="append" 且 v 为字符串的 op；
- *      其余（v 为对象或缺失）→ null，避免把消息骨架 / 用户 input_message / 状态替换串进答案。
+ * ⚠️ 图片生成等 tool 会在同一条 /backend-api/f/conversation 流里，向「非文本 part」
+ *   （图片 / 多媒体 part，通常 parts/1+）append 元数据 JSON（含 "aspect_ratio" 等）。
+ *   旧逻辑对所有字符串 v 照单全收 → 把图片 prompt 元数据混进正文
+ *   （retest dump 的 16:9 blob：文件 A 在开头、文件 B 在句中「Pro /.../ Pro Max」）。
+ *
+ * 路径过滤（结构性判别）——**只拦截「显式指向非文本 part」的帧**：
+ *   图片元数据帧实测有两种形态：① 显式 patch（带 p 指向 parts/1+）；② 无 p 的续传块
+ *   （与首部文本续传块形态相同，无法靠 p 区分，retest-b3 实测 "aspect_ratio":"16:9" 由此混入
+ *   netText 开头）。对 ② 在下方字符串分支用「机器键 aspect_ratio / prompt_image」内容判别兜底
+ *   ——真实文本绝不含这些键，精准且不误伤。
+ *   续传块（无 p）除机器键外一律保留——它们绝大多数是文本，且不必维护上下文状态，
+ *   否则会把「首块前的续传文本」误吞（retest-b2 实测 netText 头部被截、长度仅 1233/4997 的回归）。
  */
-function chatgptContentExtractor(chunk: any): string | null {
+/** 文本 part 判定：patch 路径精确指向 /message/content/parts/0 */
+function isChatgptTextPart(p: string | undefined | null): boolean {
+  if (!p) return false;
+  return /\/message\/content\/parts\/0$/.test(p);
+}
+
+export function chatgptContentExtractor(chunk: any): string | null {
   const v = chunk?.v;
-  if (typeof v === 'string') return v;
+  const p: string | undefined = chunk?.p;
+
+  // 仅拦截显式指向「非文本 part」的帧（图片 / 多媒体 / 元数据 JSON）。
+  // 续传块（无 p）与显式文本 part 帧一律保留——这是最小且安全的判别：
+  // 既剔除 blob（实测为显式非文本帧），又不丢失任何文本（含首块前的续传块）。
+  if (p != null && !isChatgptTextPart(p)) return null;
+
+  // 图片生成 tool 的元数据帧：实测为「无 p 续传块」形态（与首部文本续传块无法靠 p 区分），
+  // 其 v 含机器键 aspect_ratio / prompt_image；真实文本绝不含这些键 → 精准拦截，
+  // 避免 blob 混进正文（retest-b3 实测 "aspect_ratio":"16:9" 出现在 netText 开头）。
+  if (typeof v === 'string') {
+    if (v.includes('aspect_ratio') || v.includes('prompt_image')) return null;
+    return v;
+  }
+
   if (Array.isArray(v)) {
     let s = '';
     for (const op of v) {
-      if (op && op.o === 'append' && typeof op.v === 'string') s += op.v;
+      const opP: string | undefined = op?.p;
+      // 数组内 op 若显式指向非文本 part 则跳过，其余（文本 op / 续传 op）保留
+      if (opP != null && !isChatgptTextPart(opP)) continue;
+      if (op && op.o === 'append' && typeof op.v === 'string') {
+        if (op.v.includes('aspect_ratio') || op.v.includes('prompt_image')) continue;
+        s += op.v;
+      }
     }
     return s || null;
   }
+
   return null;
+}
+
+/**
+ * chatgpt 流内联注解 token 清洗：chatgpt 把引用(`cite`)/生成标记(`genui`)以私有区(PUA)字符
+ * 包裹的内联 token 嵌进流文本，形如 `<U+E200>cite<U+E202>turn0news26<U+E201>`。
+ * shadow 下 selText 把它们解析成干净 [1] 引用；primary 下若直接采用 netText 会裸奔成乱码。
+ * 更糟的是 token 偶尔跨 chunk 边界被斩断——opener 落在被丢弃的结构化消息、仅 closer 残片
+ * 黏进正文（如「进行news26<U+E201>优化」），造成断句损坏。
+ *
+ * 按字符层稳健清洗（不依赖 token 内部结构，天然抗跨 chunk 截断）：
+ *   1) 删完整 token 跨度（<U+E200>…<U+E201>）
+ *   2) 仅删 closer 前紧邻、且起点在「非 ASCII 边界」的「小写引用 id 残片」（如 news26 / turn0news26）；
+ *      大写型号(NVDA)、英文词(iPhone)、纯数字(2026/17) 一律保留，杜绝误伤真实字母数字内容。
+ *      ⚠️ 残余局限：紧贴中文后的纯小写真实词（如「型号abc」）仍可能被误判为残片删掉——
+ *      真机复测须反向确认正文未被误吞（见 verify-chatgpt-cleanup 的 R 系列用例）。
+ *   3) 扫清残余 PUA 注解字符（<U+E200>/<U+E202>/<U+E201> 任何落单）
+ *   4) 压缩 token 占位留下的 >=3 连续空行
+ * 注意：清洗会移除内联引用标记，primary 输出不再带 [1] 式引用（与 shadow 的 selText 相比
+ * 少了引用链接）——这是「断句损坏 vs 丢引用」的取舍，引用丢失远优于裸乱码/断句。
+ */
+export function chatgptCleanup(text: string): string {
+  return text
+    // 1) 完整注解跨度：<U+E200> 到最近的 <U+E201>
+    .replace(/\uE200[^\uE201]*\uE201/g, '')
+    // 2) 跨 chunk 斩断遗留的「小写引用 id 残片」才删（如 news26 / turn0news26），
+    //    且残片起点须在非 ASCII 边界（紧跟中文/标点/行首，确保不是英文词中间）：
+    //      · 要求以小写字母开头 → 纯数字(日期 2026、型号尾 17) 不被吞
+    //      · 限制全小写        → 大写型号/代码(NVDA、iPhone) 不被吞
+    //      · 非 ASCII 边界守卫 → 空格分隔的英文词不被吞
+    //    这是 Claude 复审点名的「误伤真实字母数字内容」风险防线；引用映射已另排期。
+    .replace(/(?<![\x00-\x7F])[a-z][a-z0-9]{0,11}\uE201/g, '')
+    // 2b) 已知 genui 标记残片 lTBE（可能带尾缀），同理仅非 ASCII 边界前删
+    .replace(/(?<![\x00-\x7F])lTBE[a-z0-9]*\uE201/g, '')
+    // 2c) 跨 chunk 斩断导致「无 closer」的引用 id 残片（如 0news22 / news22，
+    //     源自 turn0newsNN 被撕裂、closer 丢失）——以小写 news+数字为特征，
+    //     起点须在非 ASCII 边界（紧跟中文/标点/行首），避免吞掉英文词中的 news。
+    .replace(/(?<![\x00-\x7F])(?:turn)?0?news\d+/g, '')
+    // 3) 残余 PUA 注解字符（任何落单的 opener/separator/closer）
+    .replace(/[\uE000-\uE2FF]/g, '')
+    // 4) 压缩 >=3 连续换行为 2（token 占位留下的空行）
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
 }
 
 export const CHATGPT_PROTOCOL: ProtocolConfig = {
@@ -164,6 +240,8 @@ export const CHATGPT_PROTOCOL: ProtocolConfig = {
   pathnamePattern: /^\/backend-api\/f\/conversation(\?.*)?$/,
   endMarker: '[DONE]',
   contentExtractor: chatgptContentExtractor,
+  // 提取后清洗内联注解 token（引用/生成标记），避免 primary 下裸奔乱码 + 跨 chunk 断句损坏
+  postProcess: chatgptCleanup,
   chunkMode: 'delta',
   requestBodyHasPrompt: true,
   encrypted: false,

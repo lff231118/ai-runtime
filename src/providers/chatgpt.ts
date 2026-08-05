@@ -30,6 +30,10 @@ const CONFIG: ProviderConfig = {
   readyDelayMs: 2000,
   loginUrl: 'https://chatgpt.com/auth',
   protocol: CHATGPT_PROTOCOL,
+  // Step 4 灰度：chatgpt 翻 primary（网络文本权威）。
+  // 配套清洗见 CHATGPT_PROTOCOL：contentExtractor 路径守卫 + chatgptCleanup 注解/引用残片清洗
+  // + 机器键守卫(aspect_ratio/prompt_image)。纯文本与自发加图场景均已真机验证：netText 干净、实体零误伤。
+  captureMode: 'primary',
 };
 
 export class ChatGptAdapter extends BaseWebChatAdapter {

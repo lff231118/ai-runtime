@@ -26,27 +26,40 @@ function registerProviders(runtime: RuntimeCore): void {
 
 program
   .command('run')
-  .description('对指定 Provider 执行一次 Prompt，返回 Markdown')
+  .description('对指定 Provider 执行一次 Prompt，返回 Markdown（优先打常驻 HTTP 服务，连不上降级本地冷启动）')
   .requiredOption('--provider <provider>', 'provider 名称，如 chatgpt / claude / gemini / deepseek / qwen')
   .requiredOption('--prompt <prompt>', 'prompt 文本')
-  .option('--headed', '以可见浏览器运行（调试用，headed 模式）')
+  .option('--headed', '以可见浏览器运行（仅降级本地冷启动路径生效；常驻服务路径下 browser 由 serve 决定）')
+  .option('--port <port>', '常驻 HTTP 服务端口（默认 8787，可被 AIRUNTIME_HTTP_PORT 覆盖）')
   .option('--login-timeout <ms>', '首次登录最长等待毫秒数（默认 600000，即 10 分钟）')
   .option('--debug', '登录/调试时打印页面 URL、输入框候选可见性、控制台与请求错误')
   .action(async (opts) => {
-    // 透传给适配器/提取器：打印执行链路每一步（就绪、写入、发送校验、容器出现、提取路径）
     if (opts.debug) process.env.AIRUNTIME_DEBUG = '1';
 
+    const port = resolvePort(opts.port);
+    const name = opts.provider;
+    const prompt = opts.prompt;
+    const extra = {
+      loginTimeoutMs: opts.loginTimeout ? Number(opts.loginTimeout) : undefined,
+      debug: !!opts.debug,
+    };
+
+    // 优先连常驻 HTTP 服务：复用已启动的 browser，免去每次冷启动（P6 内核复用验证场景）
+    const serverMarkdown = await runViaServer(port, name, prompt, extra);
+    if (serverMarkdown !== null) {
+      console.log('[airuntime] 命中常驻服务，复用已启动的 browser（无冷启动）');
+      printMarkdown(serverMarkdown);
+      return;
+    }
+
+    // 降级：本地冷启动（与改动前行为一致，不依赖常驻服务）
+    console.log('[airuntime] 常驻服务不可用，降级本地冷启动');
     const runtime = new RuntimeCore();
     registerProviders(runtime);
-
     await runtime.start({ headless: !opts.headed, stealth: true });
     try {
-      const markdown = await runtime.run(opts.provider, opts.prompt, {
-        loginTimeoutMs: opts.loginTimeout ? Number(opts.loginTimeout) : undefined,
-        debug: !!opts.debug,
-      });
-      process.stdout.write('\n===== MARKDOWN =====\n\n');
-      process.stdout.write(markdown + '\n');
+      const markdown = await runtime.run(name, prompt, extra);
+      printMarkdown(markdown);
     } finally {
       await runtime.stop();
     }
@@ -95,6 +108,53 @@ program
     process.on('SIGINT', () => void shutdown());
     process.on('SIGTERM', () => void shutdown());
   });
+
+/** 解析常驻服务端口：CLI --port > 环境变量 AIRUNTIME_HTTP_PORT > 默认 8787（与 serve 一致） */
+function resolvePort(optsPort?: string): number {
+  if (optsPort !== undefined) return Number(optsPort);
+  if (process.env.AIRUNTIME_HTTP_PORT) return Number(process.env.AIRUNTIME_HTTP_PORT);
+  return DEFAULT_PORT;
+}
+
+/**
+ * 优先打常驻 HTTP 服务提供商的 /run 端点。
+ * - 返回 string：命中常驻服务，拿到 markdown。
+ * - 返回 null：应降级本地冷启动（连接失败 / 非 2xx / 响应格式异常）。不抛异常，调用方据此决定降级。
+ */
+async function runViaServer(
+  port: number,
+  name: string,
+  prompt: string,
+  extra: { loginTimeoutMs?: number; debug: boolean },
+): Promise<string | null> {
+  let res: Response;
+  try {
+    res = await fetch(`http://127.0.0.1:${port}/api/providers/${encodeURIComponent(name)}/run`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ prompt, loginTimeoutMs: extra.loginTimeoutMs, debug: extra.debug }),
+    });
+  } catch {
+    return null; // 服务没起 / 连接被拒 → 降级
+  }
+  if (!res.ok) {
+    if (res.status !== 404) {
+      console.warn(`[airuntime] 常驻服务返回 ${res.status}，降级本地冷启动`);
+    }
+    return null;
+  }
+  const data = (await res.json()) as { markdown?: string };
+  if (typeof data.markdown !== 'string') {
+    console.warn('[airuntime] 常驻服务响应缺少 markdown 字段，降级本地冷启动');
+    return null;
+  }
+  return data.markdown;
+}
+
+function printMarkdown(markdown: string): void {
+  process.stdout.write('\n===== MARKDOWN =====\n\n');
+  process.stdout.write(markdown + '\n');
+}
 
 program.parseAsync(process.argv).catch((err) => {
   console.error('[airuntime] error:', err);

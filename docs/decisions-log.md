@@ -83,3 +83,26 @@
 - **修复**：HTTP 层 `control/start` 固定 `core.start({ headless: false })`（见 `RuntimeHttpServer.ts:94`）。本地桌面 runtime 接受常驻可见浏览器窗口。
 - **验证**：headed 下 claude run 返回干净中文 markdown（无 mojibake）；`test-dual-track.ts:357` 即 `{headless:false, stealth:true}` 路径，与此一致。
 - **对照**：headless 仍可服务于非浏览器型 / 弱反爬 provider 的 CLI 冷启动；但常驻 Core 的 start 端点一律 headed，避免 claude 类强反爬站点超时。
+
+---
+
+## 8. 端口策略收口：固定 8787 + 单实例复用（2026-08-06 拍板）
+
+- **结论**：常驻 HTTP 服务端口**固定 `127.0.0.1:8787`**（与现有 `DEFAULT_PORT` 一致，写死，不用随机端口）。解析序保持 CLI `--port` > env `AIRUNTIME_HTTP_PORT` > 8787。
+- **理由（非新论证，连着本线已验证逻辑）**：① CLI 改造 `fb4031e` 三步真机验证全程基于写死的 8787 跑通；改随机端口=把已验证行为推翻、还要新造"Core 实际端口发现机制"（文件/环境变量/握手），引入未验证复杂度。② 动态端口价值是支持多实例并存，但本架构自始就是单机单用户、单一共享 browser（§5 已定），无验证过的"同时跑两个 Core"场景——为不存在的需求预铺设施，与已否掉的"跨平台常驻""GUI 进度条+取消"同类坑。③ 固定端口最贴合"薄包装"精神：GUI spawn Core 后直接往写死的 8787 发请求，无需进程间端口协商。
+- **单实例复用行为（明确，避免重复起 serve 时即兴排查）**：GUI 启动先连 `127.0.0.1:8787`；**连得上 → 复用已存在的 Core**（顺带实现"GUI 关了 CLI 还能连"诉求），**连不上 → 才 spawn `serve --port 8787`**。`serve` 监听遇到 `EADDRINUSE` 时**直接报错退出并给出清晰提示**（"端口 8787 已被占用，可能已有 Core 实例在运行"），**不做**静默复用/自动接管已有实例——检测/接管是更复杂逻辑，无验证过的必要性，出错让人知道发生了什么，比悄悄"智能处理"更符合本线简单直接风格。
+
+---
+
+## 9. P6 契约小 PR 决策（SessionWatcher 三缺口，P5 前先补，2026-08-06 拍板）
+
+- **背景**：P5 渲染层直接依赖 P6 服务契约。`SessionWatcher`(`src/session/SessionWatcher.ts`) 现状已被盘点——`checkOnce(): Promise<'online'|'offline'|'unknown'>` 在共享 context 上 newPage 探 `homeUrl`；`start(onChange)` 仅状态变化回调；`RuntimeCore.watchSession` 每调用建独立 context；`/api/stream/status` SSE 新连接遍历 provider 各起 watchSession、仅 browser 已起时有效。**三个真实缺口**：
+  1. **SSE 无初始快照**：新连接只推变化，消费端首屏只能显示"未知/空白"直到首个事件；
+  2. **`online` 语义两态含糊**：`/api/providers.online` = `isLoggedIn`（= `data/sessions/{p}.json` 文件存在），而 status SSE 的 `online` = 实时探测 session 仍有效；"有存档 ≠ 还活着"，GUI 会打架；
+  3. **每连接每 provider 各起一个 context**：1 GUI 连上来 = 5 个 context 常驻探测，未去重。
+- **决策**：**先发 P6 契约小 PR 补这三缺口，再搭 GUI 骨架**（不揉在一起，守 commit 边界=验证边界）。范围卡紧，不扩大、不碰 BrowserManager 生命周期（守 §8.1）：
+  1. **补初始快照**：SSE 连接建立时先推一条当前全量状态（各 provider 当前 `online`/探测态），消费端无需各自写"启动先查 REST 兜底"补丁；
+  2. **显式定义 `online` 语义并写进本 decisions-log**（避免 GUI 歧义 + 以后改要连带 GUI 返工）：**`online` = `data/sessions/{p}.json` 存在 且 最近一次实时探测未跳转登录页**，两条件都满足才算 online；仅文件存在（有凭据但 session 已失效）显示为"有凭据/离线"或明确 `offline`，不误判 online。REST `/api/providers` 与 SSE 统一到同一判定，消除两态；
+  3. **显式定义 context 生命周期**：SessionWatcher **复用同一个 context 反复探测**（不每连接新开），降低开销、状态对齐可控；与 §8.1"不碰 BrowserManager 生命周期"对齐（复用而非重建最安全）。去重：按 provider 单实例 watcher，多 SSE 连接共享同一 watcher 的推送集（现有 `statusClients` 已是 Set，天然支持）。
+- **纪律**：这三个缺口本质是"服务契约不完整"而非"GUI 实现细节"，在契约层解决，不靠消费端 TODO 掩盖（否则以后 debug GUI 显示问题时分不清 GUI 画错还是底层数据没对齐）。
+- **顺序**：本小 PR 之后才进 Electron + Preact 骨架搭建。

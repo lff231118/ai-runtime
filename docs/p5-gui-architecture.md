@@ -144,8 +144,8 @@ GUI 控制面板窗口 与 provider 浏览器窗口 **是两件独立的事**，
 
 ## 9. 开放项 / 后续
 
-- 端口选择与会话级 port 配置（默认 `127.0.0.1:0` 随机？或固定 `:8xxx`？）。
-- `SessionWatcher` 现有能力盘点：是否已有 `onChange` 钩子可直接喂 `/providers` 与 status SSE。
+- ~~端口选择与会话级 port 配置~~ **已拍板（2026-08-06）：固定 `127.0.0.1:8787` + 单实例复用；重复起 `serve` 遇 `EADDRINUSE` 直接报错退出不静默复用。详见 `decisions-log.md` §8。**
+- ~~`SessionWatcher` 现有能力盘点~~ **已盘点 + 已拍板（2026-08-06）：`onChange` 已存在且已接进 status SSE；存在三缺口（无初始快照 / `online` 语义两态 / 每连接起 context），先发 P6 契约小 PR 补，再搭 GUI。详见 `decisions-log.md` §9。**
 - 自启 / 崩溃重启：仅在 (b) 路线需要，本期不做。
 - 远程访问鉴权：仅当 (c) 升级为 (b) 或开放远程时评估。
 - **provider 浏览器窗口「隐藏式不可见静默运行、约束在 GUI 内」**（高优 UX 项，待 P5 实施时解，见 §7.1）：当前为 claude 起见统一 headed → 窗口必然可见、对使用感受有侵入性。完全静默在 claude 范围内做不到（headless 不渲染输入框）；候选为「仅 claude headed / 其余 headless」「窗口最小化挂虚拟桌面」「GUI 内寄宿 browser（与独立进程决策冲突）」。该问题留到真正做 P5 时再定方案，不夹带进 P6/CLI 改造。

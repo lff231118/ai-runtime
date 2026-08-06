@@ -108,6 +108,7 @@
      - **`expired`**：文件存在 **但** 实时探测跳转登录页 / 超时 / 其他未通过 —— GUI 显式「重新登录」按钮 + 可提示"凭据可能过期需排查 storageState"。
      - **不增加探测成本**：文件是否存在、实时探测结果本来分别在手，三态只是最后聚合维度不同，非新增复杂度；且区分 `never_logged_in` vs `expired` 正是 `p5-gui-architecture.md` §7「登录管理」区「登录/重登」两个不同按钮文案/动作的本职，非节外生枝。
      - **实现边界（不扩大改动面）**：内部 `SessionWatcher.checkOnce` 仍返回 `'online'|'offline'|'unknown'`（实时探测维度），三态是 HTTP 层（REST `/api/providers` + SSE `/api/stream/status`）基于"文件是否存在 + 实时探测结果"的**聚合**，不改 `SessionWatcher` 自身返回值形状；`openStatusStream` 里按 provider 维护"是否已存在凭据文件"的判定即可。
+     - **`unknown` 内部态映射规则（动手前由 Claude 提醒、显式定形，避免随手处理留下返工）**：`SessionWatcher.checkOnce` 返回 `'online'|'offline'|'unknown'`,`unknown` = 探测本身失败 / 还没跑完（如刚起 context、首 tick 未完成）。**映射：文件不存在 → `never_logged_in`（无论探测结果）；文件存在 + 探测 `offline`（明确跳登录页）→ `expired`；文件存在 + 探测 `online` → `online`；文件存在 + 探测 `unknown` 或尚未探测（`undefined`）→ 乐观落 `online`**。理由："探测还没做完 / 探测异常"不该被解读成"已确认失效"（那会误导用户去重登一个其实可能没问题的 provider），除非有**明确的失败信号**（`offline` = 已跳登录页）才判 `expired`。REST 在无 SSE 连接、无实时探测时同样按此规则乐观给 `online`（由 SSE 后续细化）。
   3. **显式定义 context 生命周期**：SessionWatcher **复用同一个 context 反复探测**（不每连接新开），降低开销、状态对齐可控；与 §8.1"不碰 BrowserManager 生命周期"对齐（复用而非重建最安全）。去重：按 provider 单实例 watcher，多 SSE 连接共享同一 watcher 的推送集（现有 `statusClients` 已是 Set，天然支持）。
 - **纪律**：这三个缺口本质是"服务契约不完整"而非"GUI 实现细节"，在契约层解决，不靠消费端 TODO 掩盖（否则以后 debug GUI 显示问题时分不清 GUI 画错还是底层数据没对齐）。
 - **顺序**：本小 PR 之后才进 Electron + Preact 骨架搭建。

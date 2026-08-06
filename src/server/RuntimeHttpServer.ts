@@ -14,7 +14,10 @@ export const DEFAULT_PORT = 8787;
  */
 export class RuntimeHttpServer {
   private server: http.Server | null = null;
-  private watchers: SessionWatcher[] = [];
+  // 按 provider 单实例去重：多个 SSE 连接共享同一个 watcher / 同一个 context（§9 决策项 3）
+  private providerWatchers = new Map<string, SessionWatcher>();
+  // 各 provider 最近一次实时探测结果（live 维度）；未探测时为 undefined → 乐观聚合
+  private liveStatus = new Map<string, SessionStatus>();
   private statusClients = new Set<http.ServerResponse>();
   private logClients = new Set<http.ServerResponse>();
   private readonly version = '1.0.0';
@@ -51,8 +54,9 @@ export class RuntimeHttpServer {
   }
 
   async close(): Promise<void> {
-    this.watchers.forEach((w) => w.stop());
-    this.watchers = [];
+    this.providerWatchers.forEach((w) => w.stop());
+    this.providerWatchers.clear();
+    this.liveStatus.clear();
     this.statusClients.forEach((c) => c.end());
     this.statusClients.clear();
     this.logClients.forEach((c) => c.end());
@@ -78,12 +82,12 @@ export class RuntimeHttpServer {
         });
       }
       if (method === 'GET' && path === '/api/providers') {
+        // 走三态聚合（§9 决策项 2）：与 status SSE 用同一套枚举，消除两处语义不一致
         return this.json(
           res,
           this.core.providerNames.map((name) => ({
             name,
-            online: this.core.isLoggedIn(name),
-            lastChecked: null,
+            status: this.aggregateStatus(name),
           })),
         );
       }
@@ -155,15 +159,25 @@ export class RuntimeHttpServer {
     this.statusClients.add(res);
     res.on('close', () => this.statusClients.delete(res));
 
-    // 为每个 provider 启动 watch（browser 未启动时 newContext 会抛，忽略；start 后新连接可 watch）
+    // ① 初始快照：连接建立即推全量三态（§9 决策项 1），消费端无需各自 REST 兜底
+    const snapshot = this.core.providerNames.map((name) => ({
+      name,
+      status: this.aggregateStatus(name),
+    }));
+    res.write(`data: ${JSON.stringify({ type: 'snapshot', providers: snapshot })}\n\n`);
+
+    // ② 去重复用：按 provider 单实例 watcher（§9 决策项 3）。browser 未启动时
+    //    watchSession 会抛，此处捕获即可——start 后新连接来时会重新尝试起 watcher。
     void (async () => {
       for (const name of this.core.providerNames) {
+        if (this.providerWatchers.has(name)) continue;
         try {
           const watcher = await this.core.watchSession(name, (status: SessionStatus) => {
-            const payload = `data: ${JSON.stringify({ name, status })}\n\n`;
-            this.statusClients.forEach((c) => c.write(payload));
+            this.liveStatus.set(name, status);
+            // ③ 实时探测变化 → 重算并广播全量三态快照（消费端只需认一种格式）
+            this.broadcastStatus();
           });
-          this.watchers.push(watcher);
+          this.providerWatchers.set(name, watcher);
         } catch (e) {
           console.warn(
             `[airuntime] watchSession ${name} 启动失败（browser 可能未启动）：${String(e).split('\n')[0]}`,
@@ -171,6 +185,31 @@ export class RuntimeHttpServer {
         }
       }
     })();
+  }
+
+  /** 向所有 SSE 连接广播当前全量三态快照（初始 / 变化时复用） */
+  private broadcastStatus(): void {
+    const snapshot = this.core.providerNames.map((name) => ({
+      name,
+      status: this.aggregateStatus(name),
+    }));
+    const payload = `data: ${JSON.stringify({ type: 'snapshot', providers: snapshot })}\n\n`;
+    this.statusClients.forEach((c) => c.write(payload));
+  }
+
+  /**
+   * 三态聚合（§9 决策项 2 + unknown 映射规则）：文件是否存在 × 实时探测结果。
+   * - 文件不存在 → never_logged_in
+   * - 文件存在 + 探测 offline（明确跳登录页）→ expired
+   * - 文件存在 + 探测 online → online
+   * - 文件存在 + 探测 unknown / 尚未探测（undefined）→ 乐观 online（不把"没探测完"当失效）
+   * 内部 SessionWatcher 的 live 维度（online/offline/unknown）原样透传，三态仅在 HTTP 层聚合。
+   */
+  private aggregateStatus(name: string): 'never_logged_in' | 'online' | 'expired' {
+    if (!this.core.isLoggedIn(name)) return 'never_logged_in';
+    const live = this.liveStatus.get(name);
+    if (live === 'offline') return 'expired';
+    return 'online';
   }
 
   private broadcastLog(level: string, args: unknown[]): void {

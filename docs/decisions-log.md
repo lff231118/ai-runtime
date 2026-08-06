@@ -98,11 +98,17 @@
 
 - **背景**：P5 渲染层直接依赖 P6 服务契约。`SessionWatcher`(`src/session/SessionWatcher.ts`) 现状已被盘点——`checkOnce(): Promise<'online'|'offline'|'unknown'>` 在共享 context 上 newPage 探 `homeUrl`；`start(onChange)` 仅状态变化回调；`RuntimeCore.watchSession` 每调用建独立 context；`/api/stream/status` SSE 新连接遍历 provider 各起 watchSession、仅 browser 已起时有效。**三个真实缺口**：
   1. **SSE 无初始快照**：新连接只推变化，消费端首屏只能显示"未知/空白"直到首个事件；
-  2. **`online` 语义两态含糊**：`/api/providers.online` = `isLoggedIn`（= `data/sessions/{p}.json` 文件存在），而 status SSE 的 `online` = 实时探测 session 仍有效；"有存档 ≠ 还活着"，GUI 会打架；
+  2. **`online` 语义两维度混淆**：`/api/providers.online` = `isLoggedIn`（= `data/sessions/{p}.json` 文件存在），而 status SSE 的 `online` = 实时探测 session 仍有效；"有存档 ≠ 还活着"，两处各自表达不同维度、GUI 会打架；上一轮曾定"二元合并（文件存在 且 实时通过 = online）"，但合并会把"从未登录"与"登录过但 session 失效"两种性质不同的不在线坍缩成同一结果，丢信息（详见下决策项 2 改判）。
   3. **每连接每 provider 各起一个 context**：1 GUI 连上来 = 5 个 context 常驻探测，未去重。
 - **决策**：**先发 P6 契约小 PR 补这三缺口，再搭 GUI 骨架**（不揉在一起，守 commit 边界=验证边界）。范围卡紧，不扩大、不碰 BrowserManager 生命周期（守 §8.1）：
   1. **补初始快照**：SSE 连接建立时先推一条当前全量状态（各 provider 当前 `online`/探测态），消费端无需各自写"启动先查 REST 兜底"补丁；
-  2. **显式定义 `online` 语义并写进本 decisions-log**（避免 GUI 歧义 + 以后改要连带 GUI 返工）：**`online` = `data/sessions/{p}.json` 存在 且 最近一次实时探测未跳转登录页**，两条件都满足才算 online；仅文件存在（有凭据但 session 已失效）显示为"有凭据/离线"或明确 `offline`，不误判 online。REST `/api/providers` 与 SSE 统一到同一判定，消除两态；
+  2. **显式定义三态枚举并写进本 decisions-log**（避免 GUI 歧义 + 以后改要连带 GUI 返工）。**改用三态，不从二元合并坍缩**——理由见下「决策项 2 改判」：REST `/api/providers` 与 SSE `/api/stream/status` 用同一套三态枚举，消除两处语义不一致（核心诉求仍在，只是实现从"合并成布尔"改为"统一成三态、分别表达不同维度"）：
+     - **`never_logged_in`**：`data/sessions/{p}.json` 不存在 —— GUI 显式「登录」按钮，用户该动作=首次登录；
+     - **`online`**：文件存在 **且** 最近一次实时探测未跳转登录页（session 仍有效）；
+     - **`expired`**：文件存在 **但** 实时探测跳转登录页 / 超时 / 其他未通过 —— GUI 显式「重新登录」按钮 + 可提示"凭据可能过期需排查 storageState"。
+     - **不增加探测成本**：文件是否存在、实时探测结果本来分别在手，三态只是最后聚合维度不同，非新增复杂度；且区分 `never_logged_in` vs `expired` 正是 `p5-gui-architecture.md` §7「登录管理」区「登录/重登」两个不同按钮文案/动作的本职，非节外生枝。
+     - **实现边界（不扩大改动面）**：内部 `SessionWatcher.checkOnce` 仍返回 `'online'|'offline'|'unknown'`（实时探测维度），三态是 HTTP 层（REST `/api/providers` + SSE `/api/stream/status`）基于"文件是否存在 + 实时探测结果"的**聚合**，不改 `SessionWatcher` 自身返回值形状；`openStatusStream` 里按 provider 维护"是否已存在凭据文件"的判定即可。
   3. **显式定义 context 生命周期**：SessionWatcher **复用同一个 context 反复探测**（不每连接新开），降低开销、状态对齐可控；与 §8.1"不碰 BrowserManager 生命周期"对齐（复用而非重建最安全）。去重：按 provider 单实例 watcher，多 SSE 连接共享同一 watcher 的推送集（现有 `statusClients` 已是 Set，天然支持）。
 - **纪律**：这三个缺口本质是"服务契约不完整"而非"GUI 实现细节"，在契约层解决，不靠消费端 TODO 掩盖（否则以后 debug GUI 显示问题时分不清 GUI 画错还是底层数据没对齐）。
 - **顺序**：本小 PR 之后才进 Electron + Preact 骨架搭建。
+- **决策项 2 改判（2026-08-06 收口后、动手前再拍板）**：原 §9 决策项 2 写的是"二元合并——`online` = 文件存在 且 实时通过，其余一律 offline"。经 Claude 复核建议改为**三态**（`never_logged_in`/`online`/`expired`），**不合并**。理由：二元合并把"从未登录"与"登录过但 session 失效"压成同一 `offline`,丢信息——前者 GUI 该显示「登录」、后者该显示「重新登录」且可能需提示凭据过期,两种动作/信号不同;而区分不增探测成本(两块信息本就在手)。此改动**未进代码、仅文档层面**,故直接更新本 §9 定义即可,不走补偿流程;状态枚举定形后再写小 PR 代码,避免返工。

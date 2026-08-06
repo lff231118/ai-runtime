@@ -255,4 +255,26 @@ export class RuntimeCore {
       console.warn(`[airuntime] 关闭浏览器时出错（可忽略）：${String(e).split('\n')[0].slice(0, 100)}`);
     }
   }
+
+  // ---- P6 HTTP 端点状态暴露（只读 getter，非逻辑改动，严守 §8.1 边界）----
+
+  /** 底层 Chromium 是否已启动（未启动抛错则视为未运行） */
+  get isBrowserRunning(): boolean {
+    try {
+      this.browser.instance;
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  /** 已注册的 provider 名称列表 */
+  get providerNames(): string[] {
+    return this.providers.list();
+  }
+
+  /** 某 provider 是否存在持久化登录态 */
+  isLoggedIn(provider: string): boolean {
+    return SessionManager.exists(provider);
+  }
 }

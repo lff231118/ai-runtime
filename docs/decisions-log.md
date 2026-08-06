@@ -73,3 +73,13 @@
 - **先做能验证的最小可行版本，真机跑通再往上加**：(c) 的降级路径即此思路。
 - **评审建议（含 Claude / 翠花）按证据视角采纳，不来源降权**；不采纳须给理由反驳。
 - **加外层包装时不顺手重构内层核心**：P6 给 `RuntimeCore` 包 HTTP 时只加薄包装、不动核心逻辑（start/stop/run/login/watchSession 保持现状）；发现内核硬伤先记 decisions-log 单独立项，不夹带在包装 PR 里（2026-08-06 对齐）。
+
+---
+
+## 7. claude 常驻浏览器必须 headed（headless 下不渲染输入框）
+
+- **现象（2026-08-06 headed 真机验证发现）**：`/api/control/start` 默认 `core.start()`（headless）后，claude run 在 `openNewChat` / 输入阶段的 `page.waitForSelector('div[contenteditable="true"]')` 上 30s 超时（`BaseWebChatAdapter.ts:93`）；同路径 deepseek run 却正常返回干净中文。
+- **根因**：claude.ai 在 headless 模式下不渲染可编辑输入框（反爬策略），selector 永不成立 → 超时。deepseek 反爬较弱，headless 也能渲染（→ 非全 provider 共性问题）。
+- **修复**：HTTP 层 `control/start` 固定 `core.start({ headless: false })`（见 `RuntimeHttpServer.ts:94`）。本地桌面 runtime 接受常驻可见浏览器窗口。
+- **验证**：headed 下 claude run 返回干净中文 markdown（无 mojibake）；`test-dual-track.ts:357` 即 `{headless:false, stealth:true}` 路径，与此一致。
+- **对照**：headless 仍可服务于非浏览器型 / 弱反爬 provider 的 CLI 冷启动；但常驻 Core 的 start 端点一律 headed，避免 claude 类强反爬站点超时。

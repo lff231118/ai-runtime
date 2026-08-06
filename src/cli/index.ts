@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import { Command } from 'commander';
 import { RuntimeCore } from '../core/RuntimeCore.js';
+import { RuntimeHttpServer, DEFAULT_PORT } from '../server/RuntimeHttpServer.js';
 import { ChatGptAdapter } from '../providers/chatgpt.js';
 import { ClaudeAdapter } from '../providers/claude.js';
 import { GeminiAdapter } from '../providers/gemini.js';
@@ -68,6 +69,31 @@ program
       timeoutMs: opts.loginTimeout ? Number(opts.loginTimeout) : undefined,
       debug: !!opts.debug,
     });
+  });
+
+program
+  .command('serve')
+  .description('启动常驻 HTTP 服务（P6），暴露 REST+SSE 端点供 GUI/CLI 调用')
+  .option('--port <port>', 'HTTP 监听端口（默认 8787，可被 AIRUNTIME_HTTP_PORT 覆盖）')
+  .action(async (opts) => {
+    const port =
+      opts.port !== undefined
+        ? Number(opts.port)
+        : process.env.AIRUNTIME_HTTP_PORT
+          ? Number(process.env.AIRUNTIME_HTTP_PORT)
+          : DEFAULT_PORT;
+    const runtime = new RuntimeCore();
+    registerProviders(runtime);
+    const server = new RuntimeHttpServer(runtime, port);
+    await server.listen();
+    const shutdown = async () => {
+      console.log('\n[airuntime] 正在关闭 HTTP 服务...');
+      await server.close();
+      await runtime.stop();
+      process.exit(0);
+    };
+    process.on('SIGINT', () => void shutdown());
+    process.on('SIGTERM', () => void shutdown());
   });
 
 program.parseAsync(process.argv).catch((err) => {

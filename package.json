@@ -11,6 +11,8 @@
     "build": "tsc -p tsconfig.json",
     "dev": "tsx src/cli/index.ts",
     "start": "node dist/cli/index.js",
+    "preelectron": "npm run build && node scripts/copy-gui-assets.js",
+    "electron": "electron dist/gui/main.js",
     "verify:p-1": "tsx src/verify/feasibility.ts",
     "verify:engine": "tsx test/mock-verify.ts",
     "inspect": "tsx src/debug/inspect.ts",
@@ -29,6 +31,7 @@
     "typescript": "^5.5.0",
     "tsx": "^4.19.0",
     "@types/node": "^20.14.0",
-    "@types/turndown": "^5.0.4"
+    "@types/turndown": "^5.0.4",
+    "electron": "^43.3.0"
   }
 }

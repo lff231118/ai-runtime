@@ -1,0 +1,140 @@
+// P5 Step 1 — Electron 主进程：建窗口 + 连/起 Core 子进程 + 端口单实例复用。
+//
+// 边界纪律（docs/p5-gui-architecture.md §8.1）：本文件纯新增，零碰 RuntimeCore /
+// BrowserManager / RuntimeHttpServer 核心。只通过 HTTP 端点与 Core 通信。
+//
+// 端口策略（docs/decisions-log.md §8）：固定 127.0.0.1:8787，单实例复用。
+//   - 先 fetch /api/health：200 → 复用已跑 Core；ECONNREFUSED → 本进程 spawn `airuntime serve --port 8787`。
+//   - 重复起 serve 遇 EADDRINUSE 视为「Core 已在别处跑」，直接报错退出，不静默复用。
+
+import { app, BrowserWindow, ipcMain } from 'electron';
+import { spawn, type ChildProcess } from 'node:child_process';
+import * as path from 'node:path';
+
+const PORT = 8787;
+const HEALTH_URL = `http://127.0.0.1:${PORT}/api/health`;
+// 用本地 node 跑 CLI；优先用仓库本地 tsx，使 `electron .` 可直接跑未编译的 src/gui（便于真机验证）。
+const SERVE_BIN = path.resolve(process.cwd(), 'node_modules', '.bin', 'tsx.cmd');
+const SERVE_ENTRY = path.resolve(process.cwd(), 'src', 'cli', 'index.ts');
+
+let coreChild: ChildProcess | null = null;
+let mainWindow: BrowserWindow | null = null;
+
+async function pingHealth(timeoutMs = 1500): Promise<boolean> {
+  const ctrl = new AbortController();
+  const t = setTimeout(() => ctrl.abort(), timeoutMs);
+  try {
+    const res = await fetch(HEALTH_URL, { signal: ctrl.signal });
+    return res.ok;
+  } catch {
+    return false; // ECONNREFUSED / 超时 → 视为没起
+  } finally {
+    clearTimeout(t);
+  }
+}
+
+async function waitForHealth(maxMs = 15000, intervalMs = 300): Promise<boolean> {
+  const deadline = Date.now() + maxMs;
+  while (Date.now() < deadline) {
+    if (await pingHealth()) return true;
+    await new Promise((r) => setTimeout(r, intervalMs));
+  }
+  return false;
+}
+
+async function connectOrSpawnCore(): Promise<{ reused: boolean }> {
+  if (await pingHealth()) {
+    return { reused: true }; // 复用已跑 Core（CLI 起的或上次没关的）
+  }
+  // 起自己的 Core 子进程（headed 浏览器由 control/start 触发，不在 Step 1）
+  coreChild = spawn(SERVE_BIN, [SERVE_ENTRY, 'serve', '--port', String(PORT)], {
+    stdio: 'inherit',
+    env: process.env,
+  });
+  coreChild.on('error', (err) => {
+    console.error('[gui] Core 子进程启动失败:', err);
+  });
+  coreChild.on('exit', (code) => {
+    if (code !== null && code !== 0) {
+      console.warn(`[gui] Core 子进程退出，code=${code}`);
+    }
+    coreChild = null;
+  });
+  const ok = await waitForHealth();
+  if (!ok) {
+    throw new Error('Core 子进程已 spawn，但 /api/health 在超时内未就绪');
+  }
+  return { reused: false };
+}
+
+function createWindow(): void {
+  mainWindow = new BrowserWindow({
+    width: 880,
+    height: 640,
+    webPreferences: {
+      preload: path.resolve(__dirname, 'preload.js'),
+      contextIsolation: true,
+      nodeIntegration: false,
+    },
+  });
+  void mainWindow.loadFile(path.resolve(__dirname, 'index.html'));
+
+  mainWindow.on('closed', () => {
+    mainWindow = null;
+  });
+}
+
+async function main(): Promise<void> {
+  await app.whenReady();
+  createWindow();
+
+  // GUI 启动即尝试连 / 起 Core，并把连通状态推给渲染层。
+  let result: { reused: boolean };
+  try {
+    result = await connectOrSpawnCore();
+  } catch (err) {
+    console.error('[gui] Core 连接/拉起失败:', err);
+    if (mainWindow) {
+      mainWindow.webContents.send('core:status', {
+        connected: false,
+        error: String(err instanceof Error ? err.message : err),
+      });
+    }
+    return;
+  }
+
+  if (mainWindow) {
+    mainWindow.webContents.send('core:status', {
+      connected: true,
+      reused: result.reused,
+      port: PORT,
+    });
+  }
+}
+
+app.on('window-all-closed', () => {
+  // Step 1：不自动退出 app，也不杀 Core 子进程（保留「GUI 关了 CLI 还能连」的语义雏形）。
+});
+
+ipcMain.on('core:ping', async (event) => {
+  const alive = await pingHealth();
+  event.sender.send('core:status', { connected: alive, port: PORT });
+});
+
+// 进程退出时清理：若本 GUI 拉起了 Core 子进程，一并结束，避免孤儿。
+function cleanup(): void {
+  if (coreChild) {
+    coreChild.kill();
+    coreChild = null;
+  }
+}
+process.on('SIGINT', () => {
+  cleanup();
+  app.quit();
+});
+process.on('SIGTERM', () => {
+  cleanup();
+  app.quit();
+});
+
+void main();

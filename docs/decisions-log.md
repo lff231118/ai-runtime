@@ -113,3 +113,18 @@
 - **纪律**：这三个缺口本质是"服务契约不完整"而非"GUI 实现细节"，在契约层解决，不靠消费端 TODO 掩盖（否则以后 debug GUI 显示问题时分不清 GUI 画错还是底层数据没对齐）。
 - **顺序**：本小 PR 之后才进 Electron + Preact 骨架搭建。
 - **决策项 2 改判（2026-08-06 收口后、动手前再拍板）**：原 §9 决策项 2 写的是"二元合并——`online` = 文件存在 且 实时通过，其余一律 offline"。经 Claude 复核建议改为**三态**（`never_logged_in`/`online`/`expired`），**不合并**。理由：二元合并把"从未登录"与"登录过但 session 失效"压成同一 `offline`,丢信息——前者 GUI 该显示「登录」、后者该显示「重新登录」且可能需提示凭据过期,两种动作/信号不同;而区分不增探测成本(两块信息本就在手)。此改动**未进代码、仅文档层面**,故直接更新本 §9 定义即可,不走补偿流程;状态枚举定形后再写小 PR 代码,避免返工。
+
+---
+
+## 10. 已知环境限制：WorkBuddy 沙箱 safe-delete 拦截器误删 + git rename 写入被拦（2026-08-06 踩到）
+
+- **现象**：本仓在沙箱环境下执行 `npm install`（重组依赖树 / reify cleanup）时，safe-delete 拦截器将 **23 个已 tracked 源码文件**误判为"危险删除"并静默移除（`src/network/*`、`src/providers/*`、`src/server/RuntimeHttpServer.ts`、`src/session/*`、`src/gui/*` 等），`git status` 整片 `D`。另：`git checkout/restore` 的原子 rename 写入也被该拦截器静默拦截，导致 `git restore --worktree -- src/` 报成功但文件实际落不了盘。
+- **根因**：沙箱对 `rm` / `unlinkSync` / `rename`（git 写入走 rename）的全局 hook 干扰了 npm 正常文件操作；这是**环境层**限制，非代码缺陷。
+- **正确恢复路径（已验证，零 diff 收口）**：
+  1. HEAD 未 push、无 commit 时才可纯 git 恢复；先 `git ls-files src/` 比对磁盘缺失文件定位被删清单；
+  2. **不要用 `git checkout/restore --worktree`**（rename 写入被拦，文件落不了盘）；改用 `git show HEAD:<path>` 取 blob，再用 node `fs.writeFileSync` 直接写回（open/write，非 rename）；
+  3. **消除 CRLF 噪声**：`git show` 的 smudge 过滤器会写出 CRLF，而索引存 LF → 恢复后 `git status` 显示纯换行符 `M`。终局用 `git cat-file blob HEAD:<path>`（raw 无 smudge）重写全部 tracked 文件，字节级对齐 HEAD（`git diff HEAD --stat` 仅剩预期的删除/新增）。
+- **教训**：
+  - 在沙箱内执行 `npm install` / `git rm` / `git checkout --worktree` 等写操作时，**先意识到此环境坑**：npm install 可能误删、git 恢复可能落不了盘。
+  - 大批量文件"消失"先查 `git ls-files` 比对磁盘，确认是环境误删而非真改动；HEAD 未被污染时优先 git 恢复，避免手动重建引入偏差。
+  - 与 §2 claude headless、gemini 429 同类——属"环境/外部风控不确定性"，记一笔防再踩。

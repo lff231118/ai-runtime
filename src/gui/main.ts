@@ -10,12 +10,18 @@
 import { app, BrowserWindow, ipcMain } from 'electron';
 import { spawn, type ChildProcess } from 'node:child_process';
 import * as path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+// ESM 产物下无 __dirname / __filename；手动提供（electron 主进程入口为 ESM）。
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
 
 const PORT = 8787;
 const HEALTH_URL = `http://127.0.0.1:${PORT}/api/health`;
-// 用本地 node 跑 CLI；优先用仓库本地 tsx，使 `electron .` 可直接跑未编译的 src/gui（便于真机验证）。
-const SERVE_BIN = path.resolve(process.cwd(), 'node_modules', '.bin', 'tsx.cmd');
-const SERVE_ENTRY = path.resolve(process.cwd(), 'src', 'cli', 'index.ts');
+// 路径基于仓库根（dist/gui/main.js 上溯两级），统一走编译产物，避免依赖 process.cwd()。
+const REPO_ROOT = path.resolve(__dirname, '..', '..');
+const SERVE_BIN = path.join(REPO_ROOT, 'node_modules', '.bin', 'tsx.cmd');
+const SERVE_ENTRY = path.join(REPO_ROOT, 'dist', 'cli', 'index.js');
 
 let coreChild: ChildProcess | null = null;
 let mainWindow: BrowserWindow | null = null;
@@ -50,6 +56,7 @@ async function connectOrSpawnCore(): Promise<{ reused: boolean }> {
   coreChild = spawn(SERVE_BIN, [SERVE_ENTRY, 'serve', '--port', String(PORT)], {
     stdio: 'inherit',
     env: process.env,
+    shell: true, // Windows 下 spawn .cmd 必须走 shell，否则 EINVAL（Node 不能直跑 .cmd）
   });
   coreChild.on('error', (err) => {
     console.error('[gui] Core 子进程启动失败:', err);

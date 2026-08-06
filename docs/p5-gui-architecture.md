@@ -104,6 +104,23 @@ GET /api/stream/logs     → 推送 Core 日志行
   - 设置（GET/PUT `/api/settings`：代理、captureMode）
 - **状态来源**：启动时拉 `health / providers / settings` + 订阅两条 SSE；无轮询或极轻量轮询兜底。
 
+### 7.1 窗口关系澄清（重要，2026-08-06 对齐）
+
+GUI 控制面板窗口 与 provider 浏览器窗口 **是两件独立的事**，GUI 不会把浏览器窗口「收编」进自己的界面里静默跑：
+
+- **GUI 控制面板窗口**（Electron + Preact）：只是控制台（登录管理 / 在线状态 / 日志 / 设置 / 启停），不渲染任何 AI 站点页面。
+- **provider 浏览器窗口**（Playwright/Chromium 驱动 claude.ai / deepseek 等）：真正干活的窗口，独立于 GUI 面板，由 `control/start` 端点调 `core.start({headless:false})` 拉起。
+
+**为什么这个窗口消不掉（硬约束）**：来自 claude CP1252 那轮实证——claude.ai 在 headless 下不渲染输入框（`div[contenteditable="true"]`），`waitForSelector` 必然 30s 超时。驱动 claude 的浏览器**必须是 headed 可见的**。因架构是「一个共享 headed 浏览器服务所有 provider」（为 claude 起见统一 headed），claude 在范围内则该窗口必然可见。
+
+**GUI 改变的只是「何时弹窗」**：现在（纯 CLI）靠手动 `serve` + `curl control/start` 弹窗；P5 完成后 GUI 面板多一个「启 / 停」按钮，点「启」= 调 `control/start` 弹窗口，点「停」= `control/stop` 关掉。符合「弹窗须明确触发、非隐式副作用」纪律（与 `serve` 不自动起 browser 决议一致）。
+
+**未来 UX 方向（开放项，待 P5 实施时再解，见 §9）**：当前可见窗口对使用感受有侵入性，理想形态是「隐藏式不可见静默运行、约束在 GUI 内」。但因 claude 必须 headed，完全静默在范围内做不到；候选方案（P5 之后单独讨论 / 验证 / 提交，不夹带）：
+- 仅 claude 用 headed、deepseek/qwen 用 headless（需打破当前统一 headed 架构）；
+- headed 窗口最小化 / 挂虚拟桌面（仍可见但低侵入）；
+- 探索 GUI 进程内寄宿 browser（与「Core 独立进程」决策冲突，需重新评估）。
+**结论**：本问题留到真正实施 P5 时再定方案，当前架构以「GUI 按钮显式控制可见窗口」为准。
+
 ---
 
 ## 8. 实施顺序建议
@@ -131,3 +148,4 @@ GET /api/stream/logs     → 推送 Core 日志行
 - `SessionWatcher` 现有能力盘点：是否已有 `onChange` 钩子可直接喂 `/providers` 与 status SSE。
 - 自启 / 崩溃重启：仅在 (b) 路线需要，本期不做。
 - 远程访问鉴权：仅当 (c) 升级为 (b) 或开放远程时评估。
+- **provider 浏览器窗口「隐藏式不可见静默运行、约束在 GUI 内」**（高优 UX 项，待 P5 实施时解，见 §7.1）：当前为 claude 起见统一 headed → 窗口必然可见、对使用感受有侵入性。完全静默在 claude 范围内做不到（headless 不渲染输入框）；候选为「仅 claude headed / 其余 headless」「窗口最小化挂虚拟桌面」「GUI 内寄宿 browser（与独立进程决策冲突）」。该问题留到真正做 P5 时再定方案，不夹带进 P6/CLI 改造。

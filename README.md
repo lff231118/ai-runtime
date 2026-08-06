@@ -14,8 +14,10 @@ Browser Runtime：把任意在 Chromium 里能跑的 AI Web 变成可被外部�
 | P2 执行引擎 | ✅ 5/5 实跑闭环 | qwen / deepseek / gemini / claude / chatgpt 全部端到端跑通 |
 | P3 回复提取 | ✅ 可用 | 复制按钮 + 剪贴板优先（自动 hover 唤出操作栏），DOM + turndown 兜底 |
 | P4 CLI 入口 | ✅ 可用 | `airuntime run --provider <name> --prompt "..." [--headed] [--debug]` |
-| P5 GUI 面板 | 待做 | Electron 状态面板 |
-| P6 常驻服务 | 待做 | IPC/HTTP 常驻 |
+| P5 GUI 面板 | 设计中 | Electron 状态面板；进程模型已定：Core 独立 Node 服务+HTTP/SSE，GUI/CLI 对等客户端，拉起=c 混合 |
+| P6 常驻服务 | 设计中 | 与 P5 协设计（进程模型已定，接口待细化） |
+
+> 关键架构/修复决策与已知局限见 [`docs/decisions-log.md`](docs/decisions-log.md)。
 
 ### 已支持的 Provider
 

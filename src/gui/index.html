@@ -72,6 +72,30 @@
       button:hover {
         background: #388bfd;
       }
+      .section-title {
+        font-size: 14px;
+        margin: 18px 0 6px;
+        font-weight: 600;
+        color: #c7ccd1;
+      }
+      .provider-list {
+        display: flex;
+        flex-direction: column;
+        gap: 2px;
+      }
+      .stream-badge {
+        font-size: 12px;
+        padding: 2px 8px;
+        border-radius: 6px;
+        margin-top: 10px;
+      }
+      .stream-badge.hidden {
+        display: none;
+      }
+      .stream-badge.reconnecting {
+        background: rgba(255, 193, 7, 0.15);
+        color: #ffc107;
+      }
     </style>
   </head>
   <body>
@@ -83,6 +107,9 @@
       </div>
       <div id="core-detail" class="muted"></div>
       <button id="ping-btn">重新检测</button>
+      <div id="stream-badge" class="stream-badge hidden"></div>
+      <h2 class="section-title">在线状态</h2>
+      <div id="provider-list" class="provider-list"></div>
     </div>
     <script src="./renderer.js"></script>
   </body>

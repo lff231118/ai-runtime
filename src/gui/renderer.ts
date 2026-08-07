@@ -33,3 +33,6 @@ const api = (window as unknown as { airuntime: {
 
 api.onCoreStatus(render);
 pingBtn.addEventListener('click', () => api.pingCore());
+
+// 加载即主动请求一次状态，避免主进程初始推送在渲染层未就绪时丢失（IPC 竞态）。
+api.pingCore();

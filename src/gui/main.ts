@@ -91,6 +91,18 @@ function createWindow(): void {
   });
 }
 
+// 渲染层脚本可能尚未执行，立即 send 会丢消息；用 did-finish-load 兜底重发，确保连通状态必达。
+function pushStatus(payload: unknown): void {
+  if (!mainWindow) return;
+  const send = () => {
+    if (mainWindow) mainWindow.webContents.send('core:status', payload);
+  };
+  if (mainWindow.webContents.isLoading()) {
+    mainWindow.webContents.once('did-finish-load', send);
+  }
+  send();
+}
+
 async function main(): Promise<void> {
   await app.whenReady();
   createWindow();
@@ -101,22 +113,18 @@ async function main(): Promise<void> {
     result = await connectOrSpawnCore();
   } catch (err) {
     console.error('[gui] Core 连接/拉起失败:', err);
-    if (mainWindow) {
-      mainWindow.webContents.send('core:status', {
-        connected: false,
-        error: String(err instanceof Error ? err.message : err),
-      });
-    }
+    pushStatus({
+      connected: false,
+      error: String(err instanceof Error ? err.message : err),
+    });
     return;
   }
 
-  if (mainWindow) {
-    mainWindow.webContents.send('core:status', {
-      connected: true,
-      reused: result.reused,
-      port: PORT,
-    });
-  }
+  pushStatus({
+    connected: true,
+    reused: result.reused,
+    port: PORT,
+  });
 }
 
 app.on('window-all-closed', () => {

@@ -258,14 +258,11 @@ export class RuntimeCore {
 
   // ---- P6 HTTP 端点状态暴露（只读 getter，非逻辑改动，严守 §8.1 边界）----
 
-  /** 底层 Chromium 是否已启动（未启动抛错则视为未运行） */
+  /** 底层 Chromium 是否真实存活（用 Playwright isConnected，反映子进程是否还在）。
+   *  取代旧的「对象存在即 true」判断——旧判断在浏览器被关闭/崩溃后仍谎报 running，
+   *  导致 control/stop 广播 browserRunning:true、GUI 状态机与停按钮卡死（Step 3 真机反馈）。 */
   get isBrowserRunning(): boolean {
-    try {
-      this.browser.instance;
-      return true;
-    } catch {
-      return false;
-    }
+    return this.browser.isConnected();
   }
 
   /** 已注册的 provider 名称列表 */

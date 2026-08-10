@@ -8,6 +8,8 @@ data/sessions/
 
 # 网络协议侦察产物（含真实抓包对话内容）
 data/protocol-probe/
+# 调试脚本产出的根级 json（step3-dual-track / *-retest / *-emdash 等捕获产物，含会话数据，不可提交）
+data/*.json
 
 # 调试截图
 data/inspect-*.png

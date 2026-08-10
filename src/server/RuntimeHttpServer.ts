@@ -95,12 +95,37 @@ export class RuntimeHttpServer {
         // 常驻浏览器必须 headed：claude 等反爬强的站点在 headless 下不渲染输入框
         // （openNewChat 等 div[contenteditable] 30s 超时）；已验证通过的 claude 路径
         // test-dual-track.ts:357 即 {headless:false, stealth:true}。本地桌面 runtime 可接受常驻可见窗口。
-        await this.core.start({ headless: false });
-        return this.json(res, { ok: true, browserRunning: this.core.isBrowserRunning });
+        // Step 3：offscreen 由 GUI 经 body 传入（真实 headed 但屏幕外，见 docs/p5-step3-plan.md）。
+        // 单实例守卫：浏览器已在跑则不重复 launch（避免泄漏旧实例、保持单 browser 实例契约）。
+        const body = await this.readJson(req);
+        const offscreen = body.offscreen === true;
+        const wasRunning = this.core.isBrowserRunning;
+        if (!wasRunning) {
+          await this.core.start({ headless: false, offscreen });
+          console.log(`[airuntime] control/start：浏览器已启动（offscreen=${offscreen}）`);
+        } else {
+          console.log(`[airuntime] control/start：浏览器已在运行，跳过重复启动（offscreen 本次忽略）`);
+        }
+        // Step 3 核心修复：start 成功后主动重连 watcher + 广播含 browserRunning 的快照，
+        // 消除「旧 SSE 连接在按启前建立、按启后不重连 watcher」的 Gap（旧连接无需关窗重开即恢复）。
+        await this.ensureWatchers();
+        this.broadcastStatus();
+        const result = { ok: true, browserRunning: this.core.isBrowserRunning };
+        console.log(`[airuntime] control/start 完成：返回 ${JSON.stringify(result)}`);
+        return this.json(res, result);
       }
       if (method === 'POST' && path === '/api/control/stop') {
+        // Step 3：先清悬空 watcher（旧实现不清，stop 后 watcher 持失效 ctx 仍周期性探测）。
+        console.log(`[airuntime] control/stop：收到停止请求`);
+        this.providerWatchers.forEach((w) => w.stop());
+        this.providerWatchers.clear();
+        this.liveStatus.clear();
         await this.core.stop();
-        return this.json(res, { ok: true });
+        // 广播含 browserRunning:false 的快照，GUI 按钮自动回「启」。
+        this.broadcastStatus();
+        const result = { ok: true, browserRunning: this.core.isBrowserRunning };
+        console.log(`[airuntime] control/stop 完成：返回 ${JSON.stringify(result)}`);
+        return this.json(res, result);
       }
       if (method === 'GET' && path === '/api/settings') {
         return this.json(res, {
@@ -159,32 +184,46 @@ export class RuntimeHttpServer {
     this.statusClients.add(res);
     res.on('close', () => this.statusClients.delete(res));
 
-    // ① 初始快照：连接建立即推全量三态（§9 决策项 1），消费端无需各自 REST 兜底
+    // ① 初始快照：连接建立即推全量三态 + browserRunning（§9 决策项 1），
+    //    消费端无需各自 REST 兜底，且单 SSE 即可驱动「启/停」按钮状态机。
     const snapshot = this.core.providerNames.map((name) => ({
       name,
       status: this.aggregateStatus(name),
     }));
-    res.write(`data: ${JSON.stringify({ type: 'snapshot', providers: snapshot })}\n\n`);
+    res.write(
+      `data: ${JSON.stringify({
+        type: 'snapshot',
+        browserRunning: this.core.isBrowserRunning,
+        providers: snapshot,
+      })}\n\n`,
+    );
 
-    // ② 去重复用：按 provider 单实例 watcher（§9 决策项 3）。browser 未启动时
-    //    watchSession 会抛，此处捕获即可——start 后新连接来时会重新尝试起 watcher。
-    void (async () => {
-      for (const name of this.core.providerNames) {
-        if (this.providerWatchers.has(name)) continue;
-        try {
-          const watcher = await this.core.watchSession(name, (status: SessionStatus) => {
-            this.liveStatus.set(name, status);
-            // ③ 实时探测变化 → 重算并广播全量三态快照（消费端只需认一种格式）
-            this.broadcastStatus();
-          });
-          this.providerWatchers.set(name, watcher);
-        } catch (e) {
-          console.warn(
-            `[airuntime] watchSession ${name} 启动失败（browser 可能未启动）：${String(e).split('\n')[0]}`,
-          );
-        }
+    // ② Step 3：统一 watcher 重连入口，取代内联循环。浏览器未启动时 ensureWatchers
+    //    静默返回（不再刷 watchSession 启动失败.warn）；start 后由 control/start 主动调用恢复。
+    void this.ensureWatchers();
+  }
+
+  /**
+   * Step 3 核心：统一 watcher 重连入口（取代各处的内联循环）。
+   * - 仅在浏览器已运行时尝试；未启动静默返回（不再刷 watchSession 启动失败.warn，消除 Step 2 真机噪音）。
+   * - 已存在的 watcher 跳过（单实例去重，§9 决策项 3）。
+   * - 统一调用点：①新 SSE 连接（openStatusStream）②control/start 成功 ③（stop 后由下一次 start 触发）；
+   *   保证「启之前建立的旧 SSE 连接」在按启后自动恢复实时探测，无需关窗重开。
+   */
+  private async ensureWatchers(): Promise<void> {
+    if (!this.core.isBrowserRunning) return;
+    for (const name of this.core.providerNames) {
+      if (this.providerWatchers.has(name)) continue;
+      try {
+        const watcher = await this.core.watchSession(name, (status: SessionStatus) => {
+          this.liveStatus.set(name, status);
+          this.broadcastStatus();
+        });
+        this.providerWatchers.set(name, watcher);
+      } catch {
+        // 静默：未启动态不应刷 warn（Step 2 真机里它污染了终端）
       }
-    })();
+    }
   }
 
   /** 向所有 SSE 连接广播当前全量三态快照（初始 / 变化时复用） */
@@ -193,7 +232,11 @@ export class RuntimeHttpServer {
       name,
       status: this.aggregateStatus(name),
     }));
-    const payload = `data: ${JSON.stringify({ type: 'snapshot', providers: snapshot })}\n\n`;
+    const payload = `data: ${JSON.stringify({
+      type: 'snapshot',
+      browserRunning: this.core.isBrowserRunning,
+      providers: snapshot,
+    })}\n\n`;
     this.statusClients.forEach((c) => c.write(payload));
   }
 

@@ -72,6 +72,39 @@
       button:hover {
         background: #388bfd;
       }
+      button:disabled {
+        opacity: 0.45;
+        cursor: not-allowed;
+      }
+      #stop-btn:not(:disabled) {
+        background: #b3261e;
+      }
+      #stop-btn:not(:disabled):hover {
+        background: #d33a32;
+      }
+      label.row {
+        font-size: 13px;
+        color: #c7ccd1;
+        cursor: pointer;
+      }
+      .op-log {
+        margin-top: 8px;
+        max-height: 168px;
+        overflow-y: auto;
+        background: #0a0c10;
+        border: 1px solid rgba(255, 255, 255, 0.08);
+        border-radius: 8px;
+        padding: 8px 10px;
+        font-family: "SF Mono", "Cascadia Code", Consolas, "Courier New", monospace;
+        font-size: 11.5px;
+        line-height: 1.6;
+        color: #9cdcfe;
+        white-space: pre-wrap;
+        word-break: break-all;
+      }
+      .op-log div {
+        margin: 1px 0;
+      }
       .section-title {
         font-size: 14px;
         margin: 18px 0 6px;
@@ -108,8 +141,20 @@
       <div id="core-detail" class="muted"></div>
       <button id="ping-btn">重新检测</button>
       <div id="stream-badge" class="stream-badge hidden"></div>
+      <h2 class="section-title">浏览器控制</h2>
+      <div id="browser-state" class="muted">浏览器未启动</div>
+      <div class="row" style="gap: 10px">
+        <button id="start-btn">启动</button>
+        <button id="stop-btn" disabled>停止</button>
+      </div>
+      <label class="row" style="gap: 8px">
+        <input type="checkbox" id="offscreen-toggle" checked />
+        <span>屏幕外启动（真实 headed，窗口移出屏幕）</span>
+      </label>
       <h2 class="section-title">在线状态</h2>
       <div id="provider-list" class="provider-list"></div>
+      <h2 class="section-title">操作日志</h2>
+      <div id="op-log" class="op-log"></div>
     </div>
     <script src="./renderer.js"></script>
   </body>

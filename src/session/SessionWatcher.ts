@@ -14,6 +14,9 @@ export type SessionStatus = 'online' | 'offline' | 'unknown';
 export class SessionWatcher {
   private timer: ReturnType<typeof setInterval> | null = null;
   private last: SessionStatus = 'unknown';
+  // Step 3 Option B：常驻 page，避免每轮开页→关页导致的窗口闪关（P5 Step 3 真机反馈）。
+  // 每个 provider 一个 page，首次探测时创建，之后每轮只 goto 复检；stop() 时关闭。
+  private page: Page | null = null;
 
   constructor(
     private ctx: BrowserContext,
@@ -21,17 +24,21 @@ export class SessionWatcher {
     private intervalMs = 60000,
   ) {}
 
-  /** 单次探测：打开首页，判断当前是否仍在线（未跳登录页） */
+  /** 首次探测时创建常驻 page，之后复用（不重复开/关窗口） */
+  private async ensurePage(): Promise<Page> {
+    if (!this.page) this.page = await this.ctx.newPage();
+    return this.page;
+  }
+
+  /** 单次探测：复用常驻 page 跳首页，判断当前是否仍在线（未跳登录页） */
   async checkOnce(): Promise<SessionStatus> {
-    const page: Page = await this.ctx.newPage();
+    const page = await this.ensurePage();
     try {
       await page.goto(this.adapter.config.homeUrl, { waitUntil: 'domcontentloaded' });
       const online = await this.adapter.checkSessionValid(page);
       return online ? 'online' : 'offline';
     } catch {
       return 'unknown';
-    } finally {
-      await page.close().catch(() => {});
     }
   }
 
@@ -51,5 +58,12 @@ export class SessionWatcher {
   stop(): void {
     if (this.timer) clearInterval(this.timer);
     this.timer = null;
+    // 关闭常驻 page + 其 ctx（ctx 由 watchSession 为本 watcher 单独 newContext，关闭安全，
+    // 顺手堵掉旧实现从不关 ctx 的泄漏；browser 整体关闭会连带回收，但显式关更干净）。
+    if (this.page) {
+      void this.page.close().catch(() => {});
+      this.page = null;
+    }
+    void this.ctx.close().catch(() => {});
   }
 }

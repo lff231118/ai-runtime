@@ -18,6 +18,7 @@ interface ProviderStatus {
 }
 interface SnapshotMessage {
   type: 'snapshot';
+  browserRunning?: boolean;
   providers: ProviderStatus[];
 }
 
@@ -27,6 +28,13 @@ const detail = document.getElementById('core-detail') as HTMLDivElement;
 const pingBtn = document.getElementById('ping-btn') as HTMLButtonElement;
 const streamBadge = document.getElementById('stream-badge') as HTMLSpanElement;
 const providerList = document.getElementById('provider-list') as HTMLDivElement;
+// Step 3：浏览器启/停控制元素
+const startBtn = document.getElementById('start-btn') as HTMLButtonElement;
+const stopBtn = document.getElementById('stop-btn') as HTMLButtonElement;
+const offscreenToggle = document.getElementById('offscreen-toggle') as HTMLInputElement;
+const browserState = document.getElementById('browser-state') as HTMLDivElement;
+// Step 3：操作日志区（GUI 内可见，无需 DevTools；与终端 A 的 server 日志对照可核对操作正确性）
+const opLog = document.getElementById('op-log') as HTMLDivElement;
 
 const STATUS_LABEL: Record<ProviderStatus['status'], string> = {
   never_logged_in: '未登录',
@@ -58,6 +66,10 @@ function renderCore(payload: CoreStatusPayload): void {
 let es: EventSource | null = null;
 let pending: SnapshotMessage | null = null;
 let rafId = 0;
+// Step 3：状态机驱动「启/停」按钮（快照的 browserRunning 是权威来源）
+let browserRunning = false;
+let busy: 'starting' | 'stopping' | null = null;
+let currentPort: number | null = null;
 
 // 背压控制：高频全量快照合并到一帧渲染，避免 layout thrash（单消费端流量低，本期足够）。
 function scheduleRender(snapshot: SnapshotMessage): void {
@@ -97,7 +109,13 @@ function openStream(port: number): void {
     streamBadge.className = 'stream-badge hidden';
     try {
       const msg = JSON.parse(ev.data) as SnapshotMessage;
-      if (msg && msg.type === 'snapshot') scheduleRender(msg);
+      if (msg && msg.type === 'snapshot') {
+        if (typeof msg.browserRunning === 'boolean') {
+          browserRunning = msg.browserRunning;
+          renderControls(); // Step 3：快照即权威来源，按钮状态机跟随（含「别的客户端启/停」场景）
+        }
+        scheduleRender(msg);
+      }
     } catch {
       /* 忽略坏帧 */
     }
@@ -120,13 +138,114 @@ function closeStream(): void {
   }
 }
 
+// ---- Step 3：浏览器启/停控制（全经 HTTP control 端点，复用 Step 2 已验证链路） ----
+// 状态机：idle(browserRunning=false → 启可点/停禁用) / running(browserRunning=true → 停可点/启禁用)
+//        / starting|stopping(busy → 双禁用，显示进行中)。快照的 browserRunning 是权威来源，
+//        覆盖「别的客户端启/停了本 browser」的场景（验收 #7）。
+function renderControls(): void {
+  if (busy === 'starting') {
+    startBtn.disabled = true;
+    stopBtn.disabled = true;
+    startBtn.textContent = '启动中…';
+    stopBtn.textContent = '停止';
+    browserState.textContent = browserRunning ? '浏览器运行中' : '正在启动浏览器…';
+  } else if (busy === 'stopping') {
+    startBtn.disabled = true;
+    stopBtn.disabled = true;
+    startBtn.textContent = '启动';
+    stopBtn.textContent = '停止中…';
+    browserState.textContent = '正在停止浏览器…';
+  } else if (browserRunning) {
+    startBtn.disabled = true;
+    stopBtn.disabled = false;
+    startBtn.textContent = '已启动';
+    stopBtn.textContent = '停止';
+    browserState.textContent = '浏览器运行中（常驻 headed）';
+  } else {
+    startBtn.disabled = false;
+    stopBtn.disabled = true;
+    startBtn.textContent = '启动';
+    stopBtn.textContent = '停止';
+    browserState.textContent = '浏览器未启动';
+  }
+}
+
+// 操作日志：GUI 内追加一行（带时间戳），无需打开 DevTools 即可核对操作与返回。
+function logOp(msg: string): void {
+  const line = document.createElement('div');
+  line.textContent = `[${new Date().toLocaleTimeString()}] ${msg}`;
+  opLog.append(line);
+  opLog.scrollTop = opLog.scrollHeight;
+}
+
+// 直连 localhost control 端点（CORS * 已开、无 CSP、不被代理拦 —— Step 2 已实证）。
+// 返回 HTTP 状态码（网络错误返回 0），并在 GUI 操作日志区记录请求与响应原文，
+// 方便核对「操作是否正确 + 服务端返回了什么」（与终端 A 的 server 日志互为印证）。
+async function postControl(path: string, body?: unknown): Promise<number> {
+  if (currentPort == null) {
+    logOp(`✗ 无 Core 端口，无法调用 ${path}`);
+    return 0;
+  }
+  const url = `http://127.0.0.1:${currentPort}${path}`;
+  const payload = body !== undefined ? JSON.stringify(body) : undefined;
+  logOp(`→ POST ${path}${payload ? ' ' + payload : ''}`);
+  try {
+    const res = await fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: payload,
+    });
+    const txt = await res.text();
+    logOp(`← ${path} HTTP ${res.status} ${txt}`);
+    return res.status;
+  } catch (e) {
+    logOp(`✗ ${path} 网络错误：${String(e).split('\n')[0]}`);
+    return 0;
+  }
+}
+
+async function startBrowser(): Promise<void> {
+  if (busy || browserRunning) return;
+  busy = 'starting';
+  renderControls();
+  const status = await postControl('/api/control/start', { offscreen: offscreenToggle.checked });
+  if (status !== 200) logOp(`⚠ 启动未成功（HTTP ${status}）`);
+  // 状态机以快照为准：server 在 start 完成后广播 browserRunning，下一帧快照会更新；
+  // 此处清 busy 避免卡在「启动中」（即便快照略有延迟）。
+  busy = null;
+  renderControls();
+}
+
+async function stopBrowser(): Promise<void> {
+  if (busy || !browserRunning) return;
+  busy = 'stopping';
+  renderControls();
+  const status = await postControl('/api/control/stop');
+  if (status !== 200) logOp(`⚠ 停止未成功（HTTP ${status}）`);
+  busy = null;
+  renderControls();
+}
+
+// off-screen 偏好持久化（GUI 局部，server 无状态；每次「启」带当前值，见 plan §8）。默认开。
+const OFFSCREEN_KEY = 'airuntime.gui.offscreen';
+offscreenToggle.checked = localStorage.getItem(OFFSCREEN_KEY) !== 'false';
+offscreenToggle.addEventListener('change', () => {
+  localStorage.setItem(OFFSCREEN_KEY, String(offscreenToggle.checked));
+});
+startBtn.addEventListener('click', () => void startBrowser());
+stopBtn.addEventListener('click', () => void stopBrowser());
+logOp('GUI 已就绪，等待操作…');
+renderControls(); // 初始渲染（browserRunning 默认 false → idle）
+
 // ---- 主流程：core:status 到达 → 渲染 Core + （连通且有 port 时）开 SSE ----
 function onCoreStatus(payload: CoreStatusPayload): void {
   renderCore(payload);
   // 时序守卫：缺 port 绝不开连（Step 1 Bug 7 同类，防 127.0.0.1:undefined 建连）。
   if (payload.connected && typeof payload.port === 'number') {
+    currentPort = payload.port; // Step 3：control 端点所需 port
     openStream(payload.port);
   } else {
+    currentPort = null;
     closeStream();
   }
 }

@@ -128,7 +128,11 @@ async function main(): Promise<void> {
 }
 
 app.on('window-all-closed', () => {
-  // Step 1：不自动退出 app，也不杀 Core 子进程（保留「GUI 关了 CLI 还能连」的语义雏形）。
+  // 关闭 GUI 窗口即退出 app（用户预期：关窗 = 结束会话，终端 B 应返回）。
+  // 若本 GUI 自行拉起了 Core 子进程（场景 B），cleanup() 一并结束，避免孤儿；
+  // 若复用外部 Core（终端 A 起的，场景 A），coreChild 为 null，cleanup 无副作用，外部 Core 不受影响。
+  cleanup();
+  app.quit();
 });
 
 ipcMain.on('core:ping', async (event) => {

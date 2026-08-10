@@ -220,8 +220,12 @@ export class RuntimeHttpServer {
           this.broadcastStatus();
         });
         this.providerWatchers.set(name, watcher);
-      } catch {
-        // 静默：未启动态不应刷 warn（Step 2 真机里它污染了终端）
+      } catch (e) {
+        // 仅「浏览器未启动」这一种预期常态走上层早返回静默；到达此处说明 isBrowserRunning
+        // 已为 true 却仍失败（session 文件损坏 / 探测逻辑异常 / 页面结构变化），属真实 bug，必须可见。
+        console.warn(
+          `[airuntime] watchSession ${name} 启动失败（浏览器已运行，疑似 session 文件损坏或探测逻辑异常）：${String(e).split('\n')[0]}`,
+        );
       }
     }
   }

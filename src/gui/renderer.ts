@@ -218,6 +218,10 @@ async function startBrowser(): Promise<void> {
 
 async function stopBrowser(): Promise<void> {
   if (busy || !browserRunning) return;
+  // 低摩擦危险动作加二次确认：停止会中断正在进行的 CLI run（已知限制 §8）。
+  // Step 3 把"中断浏览器"的触发门槛从高摩擦的 kill/关终端，降成了随手一点「停」，
+  // 故配确认闸；纯 UI 层、不引入 Core 层 run 追踪（不违反「不为未验证需求预建」）。
+  if (!window.confirm('停止浏览器可能会中断正在进行的 CLI 请求，确定要停止吗？')) return;
   busy = 'stopping';
   renderControls();
   const status = await postControl('/api/control/stop');

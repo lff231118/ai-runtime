@@ -151,6 +151,8 @@ watcher 启动循环**只在连接建立时跑一次**。若 SSE 连接在「浏
 - **单 browser 实例**：启/停影响全局（所有 GUI/CLI 客户端共享同一 Core browser），符合架构文档设计，非 bug。
 - **off-screen 偏好持久化**：`localStorage` 存 GUI 侧，server 无状态；每次「启」带当前值即可，无需新增 settings 端点（settings 热更新已在 `control/settings` 标 501 后续）。
 - **GUI 停止与并发 CLI run 无互斥（已接受的已知风险）**：单一共享 browser 实例下，若 GUI 点「停」的同时 CLI 正经同一 Core 跑 `run`，浏览器会被中途关闭，导致那次 `run` 以非优雅方式失败（无明确错误提示）。CLI `run` 是真实在用路径（`fb4031e` 验证即实例），故此为当前架构下**真实存在、尚未被踩到**的并发风险，非纯粹假设。按「不为未验证需求预建」原则，本期不加深锁/保护；单机单用户场景下接受，待真实踩到再评估。性质与「单 browser 实例、启停影响全局」同条。
+- **常驻 page 坏状态自愈（Claude 评审组合风险 → 已采纳落地）**：Option B 常驻 page 可能因导航卡死 / crash / 被重定向进入坏状态而**永久静默卡死状态面板**。已在 `SessionWatcher` 加连续失败计数（阈值 3 次）丢弃并重建常驻 page 实现自愈；顺带把 `ensurePage()` 移进 `try`，修掉 `newPage` 抛错漏到 `setInterval` 成未捕获 rejection 的隐患。阈值取 3 是为避免偶发瞬时异常误触发重建、也避免坏状态长期不被发现。
+- **watcher 探测页与用户 off-screen 开关解耦（Claude 评审第③点 → 已拍板：维持现状、记为已知限制，不做重构）**：Claude 建议探测页「始终屏幕外、与用户 offscreen 开关解耦」，以免探测页意外闪现到用户屏幕。但当前 `offscreen` 是 `BrowserManager.launch` 的**全局参数**（一个 browser 实例一个 launch 选项），`watchSession` 经 `core.watchSession` 建的 context 无法单独 per-context 设 offscreen——即探测页与执行浏览器共用同一 launch 的 offscreen 设置，无法独立于用户开关。要做严格解耦需改 `BrowserManager` 支持 per-context offscreen（launch 时不再全局决定，改为 newContext 时按 context 指定，大概率还要引入 CDP 移动窗口），属架构调整、突破 §8.1「禁动 launch 逻辑」边界，须单独立项。经成本收益评估（用户 2026-08-10 拍板）：该瑕疵**仅用户主动关掉 offscreen 时出现**，且此时探测窗口本身闲置、不交互，不构成正确性问题或误操作风险（与"手滑关闭常驻 page"那类真实风险不同——后者已被组合风险自愈兜住），**性价比不足，维持现状**。探测页可见性跟随用户 offscreen 开关（关屏幕外时探测页与执行浏览器同屏可见，但仅 goto 复检不交互，闪现概率极低）。完整技术论证见 `docs/p5-step3-review-summary.md` §10.3。
 
 ---
 

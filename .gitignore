@@ -10,6 +10,8 @@ data/sessions/
 data/protocol-probe/
 # 调试脚本产出的根级 json（step3-dual-track / *-retest / *-emdash 等捕获产物，含会话数据，不可提交）
 data/*.json
+# 调试/验证 harness 落盘的本地报告（verify-step3-review 等产出，含会话数据，不可提交）
+data/debug/
 
 # 调试截图
 data/inspect-*.png

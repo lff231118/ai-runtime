@@ -170,19 +170,26 @@ async function main(): Promise<void> {
     // 每次 checkOnce 必抛 → 累计失败；计数 newPage 调用以检测「重建」（≥2 表示初始 + 重建）。
     const bm = new BrowserManager();
     await bm.launch({ headless: true, stealth: true });
-    const ctx = await bm.newContext();
     let newPageCount = 0;
-    const origNewPage = ctx.newPage.bind(ctx) as (...args: any[]) => Promise<any>;
-    (ctx as any).newPage = async (...args: any[]) => {
-      newPageCount++;
-      return origNewPage(...args);
+    // Step 4：watcher 自建 ctx（browser.newContext(loader())），故 wrap 新建 ctx 的 newPage 计次。
+    const origNewContext = bm.instance.newContext.bind(bm.instance) as (
+      ...args: any[]
+    ) => Promise<any>;
+    (bm.instance as any).newContext = async (...args: any[]) => {
+      const c = await origNewContext(...args);
+      const origNewPage = c.newPage.bind(c);
+      c.newPage = async (...a2: any[]) => {
+        newPageCount++;
+        return origNewPage(...a2);
+      };
+      return c;
     };
     const stub = {
       config: { homeUrl: 'http://127.0.0.1:1/never', name: 'stub' },
       checkSessionValid: async () => true,
       gotoLogin: async () => {},
     } as unknown as ProviderAdapter;
-    const watcher = new SessionWatcher(ctx, stub, 800);
+    const watcher = new SessionWatcher(bm, stub, () => undefined, 800);
     let changes = 0;
     watcher.start(() => changes++);
     await sleep(3500); // 首 tick + 3×800ms ≈ 覆盖阈值 3 次失败 → 触发重建

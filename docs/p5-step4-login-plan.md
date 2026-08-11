@@ -120,15 +120,26 @@ return this.json(res, { ok: true, started: true, note: '浏览器已打开，请
 
 ---
 
-## 6. ③ `POST /:name/login/confirm` —— 强制保存兜底 + 校验闸
+## 6. ③ `POST /:name/login/confirm` —— 强制保存兜底 + 校验闸（实现已按 Claude 二次审稿修正）
 
-**Claude 闸**：此按钮本质是「绕过自动验证、相信用户自我报告」。若无条件保存，会把可能无效的 session 写进 `data/sessions/{provider}.json`（三态聚合判 `never_logged_in vs online/expired` 的依据），导致 GUI 显 `online` 但真实调用失败且难追查。**因此保存后必须跑一次 `checkSessionValid` 终检，失败明确报错、不静默相信。**
+**Claude 闸（双重）**：
+1. 本质「绕过自动检测、相信用户自我报告」→ 保存前必须跑 `checkSessionValid` 终检，失败明确报错、不静默相信（初版已含）。
+2. **架构缺口（Claude 二次审稿发现，已修）**：初版 `confirmLogin` 另开独立 headed 浏览器 → 空白 context → `checkSessionValid` 逻辑上**必然 false** → 兜底永远失败。修正：确认按钮**绝不另开浏览器**，而是复用 `login()` 当前活动 ctx，校验【用户真正登录的那个窗口】，过才保存（用 login 自身 ctx，正好捕获刚手动登录的 session）。若 `login()` 已结束（自动检测已存 / 超时关窗）则无活动 ctx → 直接返回失败，杜绝「点按钮一直失败」的困惑。
 
-实现：`RuntimeCore.confirmLogin(provider): Promise<{ok:boolean; reason?:string}>`
-- 开独立 headed 浏览器（同 login 模型）→ `gotoLogin/home` → `await adapter.checkSessionValid(page)`；
-- 有效 → `SessionManager.save(ctx, provider)` + 触发 `reloadContext` + 返回 `{ok:true}`；
-- **无效 → 返回 `{ok:false, reason:'登录态校验未通过，未保存。请确认已真正登录后再点保存。'}`，绝不写盘。**
-- server 端点：`const r = await this.core.confirmLogin(name); return this.json(res, r);`（GUI 按 `r.ok` 分支，失败时显式红字报错）。
+实现：`RuntimeCore.confirmLogin(provider): Promise<{ok, reason?}>`
+- `login()` 启动即 `loginActive.add(provider)`；循环每轮检测 `loginConfirmRequested`：
+  - 命中 → 对其**活动 page** 跑 `checkSessionValid`：
+    - 通过 → `resolve({ok:true})` + `break` → 落到 `login()` 原有 save（用自身 ctx）→ `onSaved` 触发 `reloadContext` → `loginStatus='done'`；
+    - 失败 → `resolve({ok:false, reason})`、**不保存不 break**（浏览器保留，用户补完登录后可再次点击）；
+- `confirmLogin` 仅校验 `loginActive` 并挂 deferred（`loginConfirmRequested` + Promise），**不启动任何浏览器**；`login()` 的 `finally` 在超时/关窗时解挂 pending deferred（避免端点 Promise 永久挂起）。
+- server 端点：`const r = await this.core.confirmLogin(name); return this.json(res, r);`（校验通过时 login() 内部已 save + reload，server 不再重复 reload）。GUI 按 `r.ok` 分支，失败时显式红字报错。
+- **幂等修正（headed 真机反馈，已落地）**：`confirmLogin` 在无活动登录窗口时，若 `SessionManager.exists(provider)`（session 已被自动检测或先前存盘）→ 返回 `{ok:true, alreadySaved:true, reason:'登录态已保存（可能由自动检测完成）…'}`，**不再报吓人的「没有进行中的窗口」**。否则才报「请先点登录」。背景：自动检测可靠的 provider（chatgpt 等 ✅ 实跑闭环）会在用户登完时自行存盘并退出，手动按钮再点只是迟到——原文案让它显得坏了。GUI 按 `r.ok` 显示成功即可（reason 可顺带展示）。
+
+**轮询延迟量级（Claude 三次审稿追问，已写清）**：`login()` 主循环节奏为 `await page.waitForTimeout(2000)`（每 2 秒一轮），确认信号检查在该循环**每轮都跑**（独立于 `settleUntil` 前 5 秒稳定期与 `CONFIRM_STREAK=3` 自动检测去抖）。故点击「我已登完·保存」后，**最坏 ~2 秒被消费**（加上 `checkSessionValid` 一次页面查询耗时），**不构成「点了没反应」**；与自动检测的 6 秒去抖周期无关。
+
+**重试路径（失败后能否再点，Claude 三次审稿追问，已确认 + 加闸）**：
+- 失败时 `login()` 循环**清空** `loginConfirmRequested`（消费时 `delete`）与 `loginConfirmDeferred`（`delete`），且**不 break**、循环继续轮询、浏览器保留 → 用户补完登录后**可再次点击**，`confirmLogin` 重新 `set` 新 deferred + `add` 新 flag（`loginActive` 在活动期间一直为 true），重新触发校验。**重试路径通畅。**
+- 防连点竞态闸：`confirmLogin` 在校验 `loginActive` 之后，额外检查 `loginConfirmRequested.has(provider)` —— 若上一次确认仍在 ~2s 循环里处理（flag 未消费），直接返回 `{ok:false, reason:'上一次确认仍在处理中…'}`，**避免第二次点击覆盖 `loginConfirmDeferred` 导致第一次 Promise 永久挂起（GUI spinner 转死）**。该闸不影响「失败后重试」（那时 flag 已清空）。
 
 ---
 
@@ -153,6 +164,9 @@ Step 2 在线状态区每个 provider 卡片加两个按钮：
 | 代理一致性 | login/confirm 的 headed 浏览器须同 run 走 `AIRUNTIME_PROXY`（`BrowserManager.launch` 读 env，实现时 grep 核实一致性） |
 | §4.4 单次闪烁 | 仅该 provider、与登录窗关闭重合，接受 |
 | 构造签名变更 | 同步改 `verify-step3-review.ts:185` + 跑 tsc 双配置 |
+| 确认信号轮询延迟 | 主循环 `waitForTimeout(2000)` → 确认检查每轮都跑，最坏 ~2s 被消费，与 3 次去抖(6s)无关；非「点了没反应」 |
+| 失败后重试 | `login()` 消费时清空 flag+deferred 且不 break、浏览器保留 → 再次点击重新触发校验，**已确认通畅**；`confirmLogin` 加连点闸防 stale deferred 覆盖 |
+| 代理一致性 | login/confirm 的 headed 浏览器须同 run 走 `AIRUNTIME_PROXY`（`BrowserManager.launch` 读 env，实现时 grep 核实一致性） |
 
 ---
 
@@ -161,8 +175,11 @@ Step 2 在线状态区每个 provider 卡片加两个按钮：
   1. POST `/login` → 返回 `started:true` ✅；
   2. SSE `loginStatus` 出现 `in_progress`→`done`（成功路径）/ `error`（关窗路径）✅；
   3. `reloadContext` 后该 provider `liveStatus` 翻 `online` ✅（harness 校验 watcher 状态变化）；
-  4. `/login/confirm` 在**无效态**返回 `{ok:false}` 且**不写盘** ✅（构造坏 session 验证）；
-  5. `/login/confirm` 在**有效态**返回 `{ok:true}` 且写盘 ✅。
+  4. `/login/confirm` 在**无活动 login 窗口**时返回 `{ok:false, reason:'…没有进行中的登录窗口…'}`（不写盘）✅；
+  5. `/login/confirm` 在**有活动 login 窗口但页面未登录**时返回 `{ok:false}` 不写盘 ✅（构造：login() 跑起来但页面停在登录页 → 点 confirm → 校验失败）；
+  6. `/login/confirm` 在**有活动 login 窗口且页面已登录**时返回 `{ok:true}` 且写盘 + watcher 翻 online ✅（构造：login() 跑起来且页面已登录 → 点 confirm → 校验通过保存）。
+  7. **重试路径**（Claude 三次审稿追问，必验）：构造「login() 跑起来 + 页面停在登录页」→ 第一次点 confirm → 返回 `{ok:false}` 且不写盘（flag+deferred 已消费清空）→ 让页面真正登录 → **第二次点 confirm → 返回 `{ok:true}` 且写盘** ✅。验证「失败后再次点击能重新触发校验」确实通畅（无 stale deferred / flag 未重置问题）。
+  8. **连点竞态闸**：在 ~2s 处理窗口内快速连点两次 → 第二次返回 `{ok:false, reason:'上一次确认仍在处理中…'}`，第一次 Promise 不被覆盖、仍能正常 resolve ✅（GUI 不出现永久 spinner）。
 - **人工 GUI**（用户带屏机器）：真实登录某 provider → 三态翻 `online`（截图对账）+ 确认 monitor 窗口仅该 provider 一次无异常闪烁。
 
 ---
@@ -175,5 +192,8 @@ Step 2 在线状态区每个 provider 卡片加两个按钮：
 ---
 
 ## 12. 已知限制 / 待确认
-- 自动检测不可靠的 provider 依赖 `confirm` 兜底；若连 `confirm` 都点错，仍可能存坏文件 —— 但已加 `checkSessionValid` 终检闸，把「用户误点」风险压到最低。
+- `confirm` 兜底现在严格校验**活动 ctx** 的 `checkSessionValid`，校验不过绝不写盘 —— 用户误点（页面还没真正登录）不会存坏文件；唯一残留风险是「页面恰好显示已登录但 session 实际残缺」（极少见，且下次 run 会暴露）。
+- 自动检测不可靠的 provider 仍可走 `confirm` 兜底；若 login() 已超时关窗（无活动 ctx）且 session 不存在，confirm 返回失败提示重新点登录；若 session 已存在（被自动检测存盘）则幂等返回 `{ok:true, alreadySaved:true}`（见 §6 幂等修正），不再吓人报错。
+- **重试路径保证（Claude 三次审稿结论）**：`confirm` 失败后（`{ok:false}`）`login()` 循环已清空协调字段且保留浏览器，用户补完登录再次点击可重新触发校验 —— 该路径**设计上通畅**并经 §10 步骤 7 真机验证；另加连点闸（§6/§9）防止快速连点覆盖 pending deferred 致 Promise 永久挂起。
+- **已知风险（headed 真机复盘，Claude 提出，已读代码核对）：GUI 复用 `login()` 时 `stdin` 手动确认分支未短路**。`login()` 在 `RuntimeCore.ts:112-122` 无条件 `stdin.resume()`+`setRawMode(true)`+`on('data', onKey)`（CLI 回车手动确认）。GUI 场景（`POST /:name/login` → `core.login`）复用了同一逻辑、未传 `fromGui` 跳过。当用户**从终端启动 Electron**（`npm run electron`，headed 验证的标准启动方式）时，GUI 点「登录」会激活该终端的 raw 输入 —— 3 秒宽限（`RuntimeCore.ts:98 armAt`）过后，终端里一次**意外回车/误触**会置 `manual.fired` → **静默手动保存 + 关窗**（表现类「秒退」）。**影响有界**：仅当 (a) 某次 `login()` 进行中 且 (b) Electron 由终端启动（非双击 .exe）时；`login()` `finally`（`RuntimeCore.ts:224-230`）已 `removeListener + setRawMode(false) + pause`，**非进程级永久泄漏**，登录一结束监听即拆。**本次不修复**（属过度投入，超出本次幂等修复范围），记录以待后续：修法 = `login()` 收 `fromGui?: boolean` 参数，GUI 路径跳过 stdin 分支（仅走自动检测 + `confirmLogin` 信号）。与「claude 非CJK静默放过乱码」「chatgpt 机器键守卫白名单」同性质——非当下解决，但要能被查到。
 - 设置面板（Step 5，`/api/settings` 当前 501）不在本 Step 范围，后续 PR。

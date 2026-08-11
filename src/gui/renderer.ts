@@ -20,6 +20,8 @@ interface SnapshotMessage {
   type: 'snapshot';
   browserRunning?: boolean;
   providers: ProviderStatus[];
+  // Step 4 ②：登录状态（替代 /login 原 fire-and-forget 无反馈），驱动按钮显示进度/结果。
+  loginStatus?: Record<string, 'idle' | 'in_progress' | 'done' | 'error'>;
 }
 
 const dot = document.getElementById('core-dot') as HTMLSpanElement;
@@ -70,6 +72,8 @@ let rafId = 0;
 let browserRunning = false;
 let busy: 'starting' | 'stopping' | null = null;
 let currentPort: number | null = null;
+// Step 4 ②：最新登录状态（来自 SSE 快照），驱动每 provider 按钮态。
+let loginStatusMap: Record<string, string> = {};
 
 // 背压控制：高频全量快照合并到一帧渲染，避免 layout thrash（单消费端流量低，本期足够）。
 function scheduleRender(snapshot: SnapshotMessage): void {
@@ -96,6 +100,31 @@ function renderProviders(snapshot: SnapshotMessage): void {
     st.className = 'muted';
     st.textContent = STATUS_LABEL[p.status];
     row.append(d, name, st);
+
+    // Step 4：每 provider 登录/重登 + 「我已登完·保存」按钮；状态由 SSE loginStatus 驱动。
+    const ls = loginStatusMap[p.name] ?? 'idle';
+    const loginBtn = document.createElement('button');
+    loginBtn.className = 'btn';
+    loginBtn.textContent =
+      ls === 'in_progress'
+        ? '登录中…'
+        : ls === 'done'
+          ? '已登录'
+          : p.status === 'online'
+            ? '重登'
+            : '登录';
+    loginBtn.disabled = ls === 'in_progress';
+    if (ls === 'done') loginBtn.classList.add('ok');
+    if (ls === 'error') loginBtn.classList.add('bad');
+    loginBtn.addEventListener('click', () => void loginProvider(p.name));
+
+    const confirmBtn = document.createElement('button');
+    confirmBtn.className = 'btn muted';
+    confirmBtn.textContent = '我已登完·保存';
+    confirmBtn.disabled = ls === 'in_progress';
+    confirmBtn.addEventListener('click', () => void confirmProvider(p.name));
+
+    row.append(loginBtn, confirmBtn);
     providerList.append(row);
   }
 }
@@ -114,6 +143,7 @@ function openStream(port: number): void {
           browserRunning = msg.browserRunning;
           renderControls(); // Step 3：快照即权威来源，按钮状态机跟随（含「别的客户端启/停」场景）
         }
+        if (msg.loginStatus) loginStatusMap = msg.loginStatus; // Step 4 ②
         scheduleRender(msg);
       }
     } catch {
@@ -201,6 +231,51 @@ async function postControl(path: string, body?: unknown): Promise<number> {
   } catch (e) {
     logOp(`✗ ${path} 网络错误：${String(e).split('\n')[0]}`);
     return 0;
+  }
+}
+
+// Step 4 ③：强制保存接口需要读响应体里的 {ok, reason}，故单独一个返回 JSON 的 POST（与 postControl 同源）。
+async function postJson(path: string): Promise<{ status: number; json: unknown }> {
+  if (currentPort == null) {
+    logOp(`✗ 无 Core 端口，无法调用 ${path}`);
+    return { status: 0, json: null };
+  }
+  const url = `http://127.0.0.1:${currentPort}${path}`;
+  try {
+    const res = await fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: '{}',
+    });
+    const txt = await res.text();
+    let json: unknown = null;
+    try {
+      json = JSON.parse(txt);
+    } catch {
+      /* 非 JSON 响应（如 500 文本） */
+    }
+    logOp(`← ${path} HTTP ${res.status} ${txt}`);
+    return { status: res.status, json };
+  } catch (e) {
+    logOp(`✗ ${path} 网络错误：${String(e).split('\n')[0]}`);
+    return { status: 0, json: null };
+  }
+}
+
+// Step 4 ①：触发登录（弹出 headed 浏览器手动登录；自动检测或点「我已登完·保存」）。
+async function loginProvider(name: string): Promise<void> {
+  logOp(`→ 触发登录 ${name}：请在弹出的浏览器中手动完成登录`);
+  await postControl(`/api/providers/${name}/login`, { loginTimeoutMs: 600000 });
+}
+
+// Step 4 ③：强制保存兜底——后端会先跑 checkSessionValid 终检，失败不写盘并带 reason。
+async function confirmProvider(name: string): Promise<void> {
+  const r = await postJson(`/api/providers/${name}/login/confirm`);
+  const j = r.json as { ok?: boolean; reason?: string } | null;
+  if (r.status === 200 && j?.ok) {
+    logOp(`✓ ${name} 登录态已保存（校验通过）`);
+  } else {
+    logOp(`✗ ${name} 保存未执行：${j?.reason ?? 'HTTP ' + r.status}`);
   }
 }
 

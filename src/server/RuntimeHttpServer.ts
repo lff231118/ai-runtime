@@ -16,6 +16,8 @@ export class RuntimeHttpServer {
   private server: http.Server | null = null;
   // 按 provider 单实例去重：多个 SSE 连接共享同一个 watcher / 同一个 context（§9 决策项 3）
   private providerWatchers = new Map<string, SessionWatcher>();
+  // Step 4 ②：登录状态 map，经 SSE 推给 GUI（替代 /login 原 fire-and-forget 无反馈）。
+  private loginStatus = new Map<string, 'idle' | 'in_progress' | 'done' | 'error'>();
   // 各 provider 最近一次实时探测结果（live 维度）；未探测时为 undefined → 乐观聚合
   private liveStatus = new Map<string, SessionStatus>();
   private statusClients = new Set<http.ServerResponse>();
@@ -140,15 +142,47 @@ export class RuntimeHttpServer {
       const loginMatch = path.match(/^\/api\/providers\/(.+)\/login$/);
       if (method === 'POST' && loginMatch) {
         const name = decodeURIComponent(loginMatch[1]);
-        // fire-and-forget：开 headed 浏览器让用户手动登录，靠自动检测保存；HTTP 场景无 stdin 手动确认
+        const body = await this.readJson(req);
+        // Step 4 ②④：转发 loginTimeoutMs + 记 loginStatus（GUI 据此显示进度/结果，替代纯 fire-and-forget）。
+        this.setLoginStatus(name, 'in_progress');
         void this.core
-          .login(name)
-          .catch((e) => console.warn(`[airuntime] login ${name} 出错：${String(e).split('\n')[0]}`));
+          .login(
+            name,
+            {
+              timeoutMs:
+                typeof body.loginTimeoutMs === 'number' ? body.loginTimeoutMs : undefined,
+              debug: body.debug === true,
+            },
+            // ① 保存完成 → 回写常驻 watcher 生命周期（重建 ctx 应用新 storageState）
+            (n) =>
+              void this.providerWatchers
+                .get(n)
+                ?.reloadContext()
+                .catch((e) =>
+                  console.warn(
+                    `[airuntime] 登录后 watcher 重载失败 ${n}：${String(e).split('\n')[0]}`,
+                  ),
+                ),
+          )
+          .then(() => this.setLoginStatus(name, 'done'))
+          .catch((e) => {
+            this.setLoginStatus(name, 'error');
+            console.warn(`[airuntime] login ${name} 出错：${String(e).split('\n')[0]}`);
+          });
         return this.json(res, {
           ok: true,
           started: true,
-          note: '浏览器已打开，请手动登录；自动检测或终端回车保存',
+          note: '浏览器已打开，请手动登录；自动检测或点「我已登完·保存」',
         });
+      }
+
+      const confirmMatch = path.match(/^\/api\/providers\/(.+)\/login\/confirm$/);
+      if (method === 'POST' && confirmMatch) {
+        const name = decodeURIComponent(confirmMatch[1]);
+        // Step 4 ③：强制保存兜底——交给 Core 复用 login() 活动 ctx 校验（详见 RuntimeCore.confirmLogin）。
+        // 校验通过则 login() 内部已保存并触发 watcher 重载（onSaved），此处无需重复 reload。
+        const r = await this.core.confirmLogin(name);
+        return this.json(res, r);
       }
 
       const runMatch = path.match(/^\/api\/providers\/(.+)\/run$/);
@@ -195,6 +229,7 @@ export class RuntimeHttpServer {
         type: 'snapshot',
         browserRunning: this.core.isBrowserRunning,
         providers: snapshot,
+        loginStatus: Object.fromEntries(this.loginStatus),
       })}\n\n`,
     );
 
@@ -240,8 +275,15 @@ export class RuntimeHttpServer {
       type: 'snapshot',
       browserRunning: this.core.isBrowserRunning,
       providers: snapshot,
+      loginStatus: Object.fromEntries(this.loginStatus),
     })}\n\n`;
     this.statusClients.forEach((c) => c.write(payload));
+  }
+
+  /** Step 4 ②：更新某 provider 登录状态并广播（GUI 按钮据此反馈进度/结果） */
+  private setLoginStatus(name: string, s: 'idle' | 'in_progress' | 'done' | 'error'): void {
+    this.loginStatus.set(name, s);
+    this.broadcastStatus();
   }
 
   /**

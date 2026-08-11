@@ -14,8 +14,8 @@ Browser Runtime：把任意在 Chromium 里能跑的 AI Web 变成可被外部�
 | P2 执行引擎 | ✅ 5/5 实跑闭环 | qwen / deepseek / gemini / claude / chatgpt 全部端到端跑通 |
 | P3 回复提取 | ✅ 可用 | 复制按钮 + 剪贴板优先（自动 hover 唤出操作栏），DOM + turndown 兜底 |
 | P4 CLI 入口 | ✅ 可用 | `airuntime run --provider <name> --prompt "..." [--headed] [--debug]` |
-| P5 GUI 面板 | 进行中 | Step 1-3 完成（Electron 最小闭环 / 在线状态 / 启停+操作日志）；剩 登录管理 + 设置面板 |
-| P6 常驻服务 | 进行中 | HTTP 薄包装骨架 ✅(c49591f) + CLI run 复用常驻服务 ✅(fb4031e，真机验证)；剩 login 复用常驻 browser 一致性修复(§6) |
+| P5 GUI 面板 | 进行中 | Step 1-4 完成（Electron 最小闭环 / 在线状态 / 启停+操作日志 / 登录管理）；剩 设置面板 |
+| P6 常驻服务 | 进行中 | HTTP 薄包装骨架 ✅(c49591f) + CLI run 复用常驻服务 ✅(fb4031e，真机验证) + 登录后常驻生命周期回写 ✅(fde6bff，修 §6 不一致)；剩 设置面板(P5 Step5, /api/settings 当前 501) |
 
 > 关键架构/修复决策与已知局限见 [`docs/decisions-log.md`](docs/decisions-log.md)。
 

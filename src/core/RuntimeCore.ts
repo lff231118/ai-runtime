@@ -12,6 +12,13 @@ export class RuntimeCore {
   private providers = new ProviderManager();
   private opts: BrowserManagerOptions = { headless: true, stealth: true };
 
+  // Step 4 ③：手动确认（"我已登完·保存"）协调——复用 login() 的活动 ctx，绝不开新浏览器。
+  // 初版 confirmLogin 另起空白浏览器 → checkSessionValid 必然 false → 兜底逻辑上永远失败；
+  // 修正为复用 login() 活动 ctx（详见 confirmLogin 注释）。
+  private loginActive = new Set<string>();
+  private loginConfirmRequested = new Set<string>();
+  private loginConfirmDeferred = new Map<string, (r: { ok: boolean; reason?: string }) => void>();
+
   /** 注册 Provider 适配器 */
   register(adapter: ProviderAdapter): void {
     this.providers.register(adapter);
@@ -31,8 +38,13 @@ export class RuntimeCore {
    *  1) 自动检测：checkSessionValid 命中可见输入框且无登录按钮
    *  2) 手动确认：用户在终端按【回车】（最稳，彻底绕开选择器不确定性）
    */
-  async login(provider: string, opts?: { timeoutMs?: number; debug?: boolean }): Promise<void> {
+  async login(
+    provider: string,
+    opts?: { timeoutMs?: number; debug?: boolean },
+    onSaved?: (provider: string) => void,
+  ): Promise<void> {
     const adapter = this.providers.get(provider);
+    this.loginActive.add(provider);
     const mgr = new BrowserManager();
     await mgr.launch({ headless: false, stealth: this.opts.stealth });
 
@@ -145,6 +157,26 @@ export class RuntimeCore {
             streak = 0;
           }
         }
+        // Step 4 ③：手动确认信号（"我已登完·保存"）——校验【本 login 的活动 ctx】，不另开浏览器；
+        // 过才保存（用 login 自身 ctx，正确捕获用户刚手动登录的 session），失败明确报错、不写盘。
+        // 本检查每轮循环都跑（line 191 的 waitForTimeout(2000) 决定节奏），最坏 ~2s 被消费，与 3 次去抖无关。
+        // 失败分支不 break → 浏览器保留、flag+deferred 已清空 → 用户补完登录后可再次点击重新触发（重试通畅）。
+        if (this.loginConfirmRequested.has(provider)) {
+          this.loginConfirmRequested.delete(provider);
+          const ok = await adapter.checkSessionValid(page).catch(() => false);
+          const d = this.loginConfirmDeferred.get(provider);
+          this.loginConfirmDeferred.delete(provider);
+          if (ok) {
+            autoDetected = true;
+            d?.({ ok: true });
+            break; // 落到下方 save（用 login 自身 ctx）→ onSaved → loginStatus done
+          }
+          // 校验失败：不保存、不 break，保留浏览器供用户补完登录后再次点击；deferred 已 resolve 失败。
+          d?.({
+            ok: false,
+            reason: '登录态校验未通过，未保存。请确认已真正登录（且网站跳转完成）后再点保存。',
+          });
+        }
         if (polls > 0 && polls % 15 === 0) {
           // 每 30 秒提示一次当前状态，避免用户以为程序卡死
           console.log(
@@ -184,6 +216,9 @@ export class RuntimeCore {
 
       await SessionManager.save(ctx, provider);
       saved = true;
+      // Step 4 ①：保存完成钩子——server 借此触发该 provider 的 watcher reloadContext，
+      // 使常驻生命周期回写新 session（GUI 三态翻 online），而非开孤儿浏览器撒手。
+      onSaved?.(provider);
       console.log(`[airuntime] ✅ ${provider} 登录态已保存到 data/sessions/${provider}.json`);
     } finally {
       try {
@@ -192,6 +227,14 @@ export class RuntimeCore {
         process.stdin.pause();
       } catch {
         /* ignore */
+      }
+      this.loginActive.delete(provider);
+      // 解挂未决确认（超时/关窗场景），避免 /login/confirm 端点 Promise 永久挂起
+      const pending = this.loginConfirmDeferred.get(provider);
+      if (pending) {
+        this.loginConfirmDeferred.delete(provider);
+        this.loginConfirmRequested.delete(provider);
+        pending({ ok: false, reason: '登录窗口已关闭或超时，未保存。请重新点「登录」。' });
       }
       await mgr.close();
     }
@@ -238,13 +281,58 @@ export class RuntimeCore {
     intervalMs = 60000,
   ): Promise<SessionWatcher> {
     const adapter = this.providers.get(provider);
-    const storageState = SessionManager.exists(provider)
-      ? SessionManager.loadPath(provider)
-      : undefined;
-    const ctx = await this.browser.newContext(storageState);
-    const watcher = new SessionWatcher(ctx, adapter, intervalMs);
+    // Step 4 ①：watcher 自管生命周期——传 browser + storageState loader（每次读磁盘最新 session），
+    // 登录后 reloadContext 重建 ctx 即自动应用新 storageState。
+    const loader = () =>
+      SessionManager.exists(provider) ? SessionManager.loadPath(provider) : undefined;
+    const watcher = new SessionWatcher(this.browser, adapter, loader, intervalMs);
     watcher.start(onChange);
     return watcher;
+  }
+
+  /**
+   * Step 4 ③：强制保存兜底（GUI「我已登完·保存」按钮）。
+   * 关键修正（Claude 二次审稿）：**绝不另开浏览器**——新开浏览器是空白 context，checkSessionValid
+   * 必然 false，兜底逻辑上永远失败。正确做法：复用 login() 当前活动 ctx，校验【用户真正登录的
+   * 那个窗口】，过才保存（用 login 自身 ctx，正好捕获刚手动登录的 session），绝不写盘无效态。
+   * 若 login() 已结束（自动检测已存 / 超时关窗），无活动 ctx → 直接返回失败，杜绝"点按钮一直失败"的困惑。
+   */
+  async confirmLogin(
+    provider: string,
+  ): Promise<{ ok: boolean; reason?: string; alreadySaved?: boolean }> {
+    if (this.loginActive.has(provider)) {
+      // 活动登录窗口存在：防连点竞态闸 —— 若上一次确认还在 ~2s 循环里处理（flag 未消费），
+      // 直接拒绝新请求，避免第二次 confirmLogin 覆盖 loginConfirmDeferred → 第一次 Promise 永久挂起。
+      // 失败后 flag 已被 login() 循环消费清空，故「失败后重试」不受此闸影响，可正常重新触发校验。
+      if (this.loginConfirmRequested.has(provider)) {
+        return {
+          ok: false,
+          reason: '上一次确认仍在处理中（约 1-2 秒），请稍候再点。',
+        };
+      }
+      // 设请求并返回 Promise，由 login() 循环校验其活动 ctx 后 resolve（成功则顺便 save + 触发 watcher 重载）。
+      return new Promise((resolve) => {
+        this.loginConfirmDeferred.set(provider, resolve);
+        this.loginConfirmRequested.add(provider);
+      });
+    }
+    // 无活动登录窗口：区分「已存盘（自动检测或先前完成）」与「从未启动」。
+    // 关键修正（headed 真机反馈）：自动检测可靠的 provider 会在用户登完时自行存盘并退出，
+    // 此时再点 confirm 若仍报「没有进行中的窗口」会显得按钮坏了——实际是已完成，应友好返回。
+    if (SessionManager.exists(provider)) {
+      console.log(
+        `[airuntime] confirmLogin ${provider}：无活动登录窗口，但 session 已存在 → 视为已完成（可能由自动检测存盘）`,
+      );
+      return {
+        ok: true,
+        alreadySaved: true,
+        reason: '登录态已保存（可能由自动检测完成），无需重复保存。',
+      };
+    }
+    return {
+      ok: false,
+      reason: '当前没有进行中的登录窗口，请先点「登录」完成手动登录后再保存。',
+    };
   }
 
   /** 关闭底层 Chromium */

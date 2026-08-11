@@ -376,9 +376,10 @@ export abstract class BaseWebChatAdapter implements ProviderAdapter {
    * 旧 listener 会滞留；它此次从未匹配过响应（matched 仍为 false），不清理的话下一轮 execute 同一响应会被它
    * 重新匹配并二次调用 response.text() —— 真实的重复 CDP 读取隐患，并非「matched=true 挡住的良性 no-op」。
    */
-  beginNetworkCapture(context: BrowserContext): void {
+  beginNetworkCapture(context: BrowserContext, captureModeOverride?: CaptureMode): void {
     this.disposeNetworkCapture();
-    if (this.resolveCaptureMode() === 'off') return;
+    const mode = captureModeOverride ?? this.resolveCaptureMode();
+    if (mode === 'off') return;
     const cfg = this.config.protocol;
     if (!cfg || cfg.encrypted) return;
     this.netCtx = context;
@@ -422,9 +423,9 @@ export abstract class BaseWebChatAdapter implements ProviderAdapter {
   async captureAnswer(
     page: Page,
     _context: BrowserContext,
-    opts: { netTimeoutMs?: number } = {},
+    opts: { netTimeoutMs?: number; captureModeOverride?: CaptureMode } = {},
   ): Promise<CaptureAnswerResult> {
-    const mode = this.resolveCaptureMode();
+    const mode = opts.captureModeOverride ?? this.resolveCaptureMode();
     const selText = await this.extractResponse(page);
     if (mode === 'off') {
       return { text: selText, source: 'selector', selText };

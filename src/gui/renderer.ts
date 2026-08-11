@@ -37,6 +37,17 @@ const offscreenToggle = document.getElementById('offscreen-toggle') as HTMLInput
 const browserState = document.getElementById('browser-state') as HTMLDivElement;
 // Step 3：操作日志区（GUI 内可见，无需 DevTools；与终端 A 的 server 日志对照可核对操作正确性）
 const opLog = document.getElementById('op-log') as HTMLDivElement;
+// Step 5：设置面板元素
+const settingsStatus = document.getElementById('settings-status') as HTMLDivElement;
+const setProxyInput = document.getElementById('set-proxy') as HTMLInputElement;
+const setProxyBypassInput = document.getElementById('set-proxy-bypass') as HTMLInputElement;
+const setDebugInput = document.getElementById('set-debug') as HTMLInputElement;
+const setProxySource = document.getElementById('set-proxy-source') as HTMLSpanElement;
+const setBypassSource = document.getElementById('set-bypass-source') as HTMLSpanElement;
+const setDebugSource = document.getElementById('set-debug-source') as HTMLSpanElement;
+const captureModeList = document.getElementById('capture-mode-list') as HTMLDivElement;
+const saveSettingsBtn = document.getElementById('save-settings-btn') as HTMLButtonElement;
+const restartBrowserBtn = document.getElementById('restart-browser-btn') as HTMLButtonElement;
 
 const STATUS_LABEL: Record<ProviderStatus['status'], string> = {
   never_logged_in: '未登录',
@@ -316,6 +327,165 @@ stopBtn.addEventListener('click', () => void stopBrowser());
 logOp('GUI 已就绪，等待操作…');
 renderControls(); // 初始渲染（browserRunning 默认 false → idle）
 
+// ---- Step 5：设置面板（GET 填充 / PUT 保存 / 重启应用代理）----
+const CAP_MODE_LABELS: Record<string, string> = {
+  off: '关闭',
+  shadow: '影子(选择器权威)',
+  primary: '主(网络权威)',
+};
+
+/** 渲染各 provider 的 captureMode 下拉（含 source 徽标 + 生效方式标注） */
+function renderCaptureModeRows(
+  captureMode: Record<string, { value: string; source: string }>,
+): void {
+  captureModeList.replaceChildren();
+  for (const [name, info] of Object.entries(captureMode)) {
+    const row = document.createElement('div');
+    row.className = 'row';
+    const label = document.createElement('span');
+    label.textContent = name;
+    label.style.width = '72px';
+    label.style.flex = '0 0 auto';
+    const sel = document.createElement('select');
+    sel.className = 'set-input';
+    sel.style.flex = '0 0 auto';
+    sel.style.width = '150px';
+    for (const mode of ['off', 'shadow', 'primary']) {
+      const opt = document.createElement('option');
+      opt.value = mode;
+      opt.textContent = CAP_MODE_LABELS[mode];
+      if (mode === info.value) opt.selected = true;
+      sel.appendChild(opt);
+    }
+    sel.dataset.provider = name;
+    const src = document.createElement('span');
+    src.className = 'muted';
+    src.textContent = `来源:${info.source} · 下次对话生效`;
+    if (name === 'gemini' && info.value === 'primary') {
+      src.textContent += ' ⚠风控';
+      src.style.color = '#ffc107';
+    }
+    row.append(label, sel, src);
+    captureModeList.append(row);
+  }
+}
+
+/** 拉取当前设置并填充表单 */
+async function loadSettings(): Promise<void> {
+  if (currentPort == null) return;
+  try {
+    const res = await fetch(`http://127.0.0.1:${currentPort}/api/settings`);
+    const s = (await res.json()) as {
+      proxy: { value: string | null; source?: string; requiresRestart?: boolean };
+      proxyBypass: { value: string | null; source?: string };
+      captureMode: Record<string, { value: string; source: string }>;
+      debug: { value: boolean; source?: string };
+      pendingRestart: { proxy: boolean };
+    };
+    setProxyInput.value = s.proxy.value ?? '';
+    setProxyBypassInput.value = s.proxyBypass.value ?? '';
+    setDebugInput.checked = s.debug.value;
+    setProxySource.textContent = s.proxy.source ? `来源:${s.proxy.source}` : '';
+    setBypassSource.textContent = s.proxyBypass.source ? `来源:${s.proxyBypass.source}` : '';
+    setDebugSource.textContent = s.debug.source ? `来源:${s.debug.source}` : '';
+    renderCaptureModeRows(s.captureMode);
+    // 代理 pending 重启时，启用重启按钮并提示
+    restartBrowserBtn.disabled = !s.pendingRestart.proxy;
+    if (s.pendingRestart.proxy) {
+      settingsStatus.textContent = '⚠ 代理已修改，需点「重启浏览器」生效';
+      settingsStatus.style.color = '#ffc107';
+    } else {
+      settingsStatus.textContent = '';
+      settingsStatus.style.color = '';
+    }
+  } catch (e) {
+    logOp(`✗ 加载设置失败：${String(e).split('\n')[0]}`);
+  }
+}
+
+/** 保存设置：组装 patch → PUT；处理 gemini 二次确认 + requiresRestart 提示 */
+async function saveSettings(): Promise<void> {
+  if (currentPort == null) return;
+  const captureMode: Record<string, string> = {};
+  captureModeList.querySelectorAll('select[data-provider]').forEach((el) => {
+    const sel = el as HTMLSelectElement;
+    const name = sel.dataset.provider!;
+    captureMode[name] = sel.value;
+  });
+
+  // gemini 翻 primary：二次确认（警告非阻止，R3 定位）
+  if (captureMode['gemini'] === 'primary') {
+    if (!window.confirm('gemini 翻为 primary 捕获模式可能触发 Google 风控 429（见 decisions-log §1）。确定要继续吗？')) {
+      await loadSettings(); // 撤销下拉选择
+      return;
+    }
+  }
+
+  const patch = {
+    proxy: setProxyInput.value.trim() || null,
+    proxyBypass: setProxyBypassInput.value.trim() || null,
+    captureMode,
+    debug: setDebugInput.checked,
+  };
+  logOp(`→ PUT /api/settings ${JSON.stringify(patch)}`);
+  try {
+    const res = await fetch(`http://127.0.0.1:${currentPort}/api/settings`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(patch),
+    });
+    const txt = await res.text();
+    logOp(`← /api/settings HTTP ${res.status} ${txt}`);
+    const j = JSON.parse(txt) as { ok?: boolean; requiresRestart?: boolean };
+    if (res.ok && j.ok) {
+      if (j.requiresRestart) {
+        settingsStatus.textContent = '✓ 已保存（代理需重启浏览器生效）';
+        settingsStatus.style.color = '#ffc107';
+        restartBrowserBtn.disabled = false;
+      } else {
+        settingsStatus.textContent = '✓ 已保存，立即生效';
+        settingsStatus.style.color = '#3ddc84';
+        restartBrowserBtn.disabled = true;
+      }
+      await loadSettings(); // 刷新 source 徽标
+    } else {
+      settingsStatus.textContent = `✗ 保存失败：${txt}`;
+      settingsStatus.style.color = '#ff5c5c';
+    }
+  } catch (e) {
+    logOp(`✗ 保存设置网络错误：${String(e).split('\n')[0]}`);
+  }
+}
+
+/** 重启浏览器以应用新代理（Step 5 §4.4） */
+async function restartBrowser(): Promise<void> {
+  if (currentPort == null) return;
+  if (!window.confirm('重启浏览器会中断正在进行的任务，确定要重启吗？')) return;
+  logOp('→ POST /api/settings/restart（应用新代理）');
+  try {
+    const res = await fetch(`http://127.0.0.1:${currentPort}/api/settings/restart`, {
+      method: 'POST',
+    });
+    const txt = await res.text();
+    logOp(`← /api/settings/restart HTTP ${res.status} ${txt}`);
+    if (res.ok) {
+      settingsStatus.textContent = '✓ 浏览器已用新代理重启';
+      settingsStatus.style.color = '#3ddc84';
+      restartBrowserBtn.disabled = true;
+      await loadSettings();
+      renderControls();
+    } else {
+      settingsStatus.textContent = `✗ 重启失败：${txt}`;
+      settingsStatus.style.color = '#ff5c5c';
+    }
+  } catch (e) {
+    logOp(`✗ 重启网络错误：${String(e).split('\n')[0]}`);
+  }
+}
+
+saveSettingsBtn.addEventListener('click', () => void saveSettings());
+restartBrowserBtn.addEventListener('click', () => void restartBrowser());
+
 // ---- 主流程：core:status 到达 → 渲染 Core + （连通且有 port 时）开 SSE ----
 function onCoreStatus(payload: CoreStatusPayload): void {
   renderCore(payload);
@@ -323,6 +493,7 @@ function onCoreStatus(payload: CoreStatusPayload): void {
   if (payload.connected && typeof payload.port === 'number') {
     currentPort = payload.port; // Step 3：control 端点所需 port
     openStream(payload.port);
+    void loadSettings(); // Step 5：连通后填充设置面板
   } else {
     currentPort = null;
     closeStream();

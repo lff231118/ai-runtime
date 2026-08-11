@@ -1,4 +1,5 @@
-import { BrowserManager, BrowserManagerOptions } from '../browser/BrowserManager.js';
+import { BrowserManager, BrowserManagerOptions, resolveProxy } from '../browser/BrowserManager.js';
+import { SettingsStore, type CaptureMode, type SettingsResponse, type SettingsPatch } from '../config/settings.js';
 import { SessionManager } from '../session/SessionManager.js';
 import { SessionWatcher, SessionStatus } from '../session/SessionWatcher.js';
 import { ExecutionEngine } from '../execution/ExecutionEngine.js';
@@ -11,6 +12,8 @@ export class RuntimeCore {
   private engine = new ExecutionEngine();
   private providers = new ProviderManager();
   private opts: BrowserManagerOptions = { headless: true, stealth: true };
+  // Step 5：设置持久化层（薄包装，优先级 CLI/control 显式 opts > settings.json > env）。
+  private settings = new SettingsStore();
 
   // Step 4 ③：手动确认（"我已登完·保存"）协调——复用 login() 的活动 ctx，绝不开新浏览器。
   // 初版 confirmLogin 另起空白浏览器 → checkSessionValid 必然 false → 兜底逻辑上永远失败；
@@ -24,9 +27,13 @@ export class RuntimeCore {
     this.providers.register(adapter);
   }
 
-  /** 启动底层 Chromium（执行用，默认 headless） */
+  /** 启动底层 Chromium（执行用，默认 headless）。
+   *  代理合并优先级：显式 opts（CLI/control）> settings.json > env（env 由 BrowserManager.launch 内 resolveProxy 回落）。
+   *  这样任何 start（初始或重启）都会应用 settings.json 里的代理（Step 5 §4.4 重启路径）。 */
   async start(opts?: BrowserManagerOptions): Promise<void> {
-    this.opts = { ...this.opts, ...opts };
+    const proxy = opts?.proxy ?? this.settings.proxy;
+    const proxyBypass = opts?.proxyBypass ?? this.settings.proxyBypass;
+    this.opts = { ...this.opts, ...opts, proxy, proxyBypass };
     await this.browser.launch(this.opts);
   }
 
@@ -259,7 +266,20 @@ export class RuntimeCore {
 
     const ctx = await this.browser.newContext(storageState);
     try {
-      const result = await this.engine.execute(ctx, adapter, prompt);
+      let result = '';
+      try {
+        result = await this.engine.execute(ctx, adapter, prompt);
+      } catch (e) {
+        // Step 5 R7（顺手项）：gemini 翻 primary 后真撞 429，错误路径补提示关联已知风控限制，
+        // 避免被当成一次新故障瞎查（decisions-log §1）。仅追加提示，不改错误本质。
+        if (provider === 'gemini' && adapter.config.captureMode === 'primary' && /429/.test(String(e))) {
+          throw new Error(
+            `${String(e)}\n[提示] gemini 当前为 primary 捕获模式，可能触发 Google 风控 429（见 decisions-log §1）。` +
+              '可考虑在设置面板将其改回 shadow。',
+          );
+        }
+        throw e;
+      }
       await SessionManager.save(ctx, provider); // 持久化最新登录态
       return result;
     } finally {
@@ -342,6 +362,119 @@ export class RuntimeCore {
     } catch (e) {
       console.warn(`[airuntime] 关闭浏览器时出错（可忽略）：${String(e).split('\n')[0].slice(0, 100)}`);
     }
+  }
+
+  // ---- Step 5：设置面板（薄包装，严守 §8.1 边界）----
+
+  /** GET /api/settings 聚合：有效值 + 来源 + pendingRestart（见 plan §4.2） */
+  getSettings(): SettingsResponse {
+    const envProxy = resolveProxy();
+    const proxySource = this.settings.proxy
+      ? 'settings.json'
+      : envProxy
+        ? 'env'
+        : undefined;
+    const proxyBypassSource = this.settings.proxyBypass
+      ? 'settings.json'
+      : envProxy
+        ? 'env'
+        : undefined;
+    const proxyPending = this.settings.proxyPending;
+
+    const captureMode: Record<string, { value: string; source: string }> = {};
+    for (const name of this.providers.list()) {
+      const adapter = this.providers.get(name);
+      const effective = adapter.config.captureMode; // settings 覆盖已写回此处（热生效）
+      let source: string;
+      if (this.settings.captureModeFor(name)) source = 'settings.json';
+      else if (process.env.NETWORK_CAPTURE) source = 'env';
+      else source = 'config';
+      captureMode[name] = { value: effective ?? 'shadow', source };
+    }
+
+    const dbgVal = this.settings.debug ?? process.env.AIRUNTIME_DEBUG === '1';
+    const dbgSource =
+      this.settings.debug !== undefined
+        ? 'settings.json'
+        : process.env.AIRUNTIME_DEBUG === '1'
+          ? 'env'
+          : 'config';
+
+    return {
+      proxy: {
+        value: this.settings.proxy ?? envProxy ?? null,
+        source: proxySource,
+        requiresRestart: proxyPending,
+      },
+      proxyBypass: {
+        value: this.settings.proxyBypass ?? null,
+        source: proxyBypassSource,
+        requiresRestart: proxyPending,
+      },
+      captureMode,
+      debug: { value: dbgVal, source: dbgSource },
+      pendingRestart: { proxy: proxyPending },
+    };
+  }
+
+  /**
+   * PUT /api/settings：分类处理，绝不假装热生效（plan §4.3 / R1）。
+   * - captureMode：写回 adapter.config（已有通道，热生效，无需重启）。
+   * - debug：设 settings + process.env（dbg/extractor 每次调用读 env → 热生效）。
+   * - proxy / proxyBypass：仅持久化 + 置 pendingRestart，**不自动重启 browser**（避免打断在途 run）。
+   */
+  applySettings(patch: SettingsPatch): { ok: true; requiresRestart: boolean } {
+    let requiresRestart = false;
+
+    if (patch.captureMode && typeof patch.captureMode === 'object') {
+      for (const [name, mode] of Object.entries(patch.captureMode)) {
+        if (mode !== 'off' && mode !== 'shadow' && mode !== 'primary') continue;
+        try {
+          const adapter = this.providers.get(name);
+          adapter.config.captureMode = mode; // 热生效：execute() 每次都读 config
+          this.settings.setCaptureMode(name, mode);
+        } catch {
+          console.warn(`[airuntime] applySettings：未知 provider ${name}，跳过 captureMode`);
+        }
+      }
+    }
+
+    if (typeof patch.debug === 'boolean') {
+      this.settings.setDebug(patch.debug);
+      process.env.AIRUNTIME_DEBUG = patch.debug ? '1' : '0'; // 热生效
+    }
+
+    if (typeof patch.proxy === 'string' || patch.proxy === null) {
+      const next = patch.proxy === null ? undefined : patch.proxy;
+      if (next !== this.settings.proxy) {
+        this.settings.setProxy(next);
+        requiresRestart = true;
+        this.settings.markProxyPending();
+      }
+    }
+    if (typeof patch.proxyBypass === 'string' || patch.proxyBypass === null) {
+      const next = patch.proxyBypass === null ? undefined : patch.proxyBypass;
+      if (next !== this.settings.proxyBypass) {
+        this.settings.setProxyBypass(next);
+        requiresRestart = true;
+        this.settings.markProxyPending();
+      }
+    }
+
+    return { ok: true, requiresRestart };
+  }
+
+  /**
+   * 应用新代理并重启 browser（用户触发，非 PUT 自动）。
+   * 顺序 stop → start（start 自动合并 settings.proxy）→ 清 pendingRestart。
+   * 重启会中断在途 run（browser 关闭），由 GUI 重启前提示（plan §4.4）。
+   */
+  async applyProxyAndRelaunch(): Promise<void> {
+    console.log('[airuntime] 应用新代理并重启浏览器（stop → start）');
+    await this.stop();
+    await this.start(); // 合并 settings.proxy
+    this.settings.clearProxyPending();
+    console.log('[airuntime] 浏览器已用新代理重启，pendingRestart 已清除');
   }
 
   // ---- P6 HTTP 端点状态暴露（只读 getter，非逻辑改动，严守 §8.1 边界）----

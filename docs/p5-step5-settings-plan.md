@@ -81,6 +81,7 @@ GET /api/settings → {
 - `off → primary` 中途切：`begin` 时未挂监听，`capture` 读 primary 但 `netListener` 为 null → 立刻 `network-fallback` 到选择器文本（用户以为拿网络权威、实际拿选择器）。**无崩溃，但语义不一致**。
 - `primary → shadow` 中途切：监听已挂但提取用选择器为权威，良性忽略网络。
 → **修复方向（实现时落实，非阻塞）**：在 `execute()` 开头 snapshot 一次 captureMode，传给 `beginNetworkCapture`/`captureAnswer` 复用，使"改了下次 run 才生效"精确成立、杜绝 run 内翻转。GUI 文案维持"下次 run 生效"，不改"立刻生效"的误导。
+→ **snapshot 时机隐含假设（Claude 补充，实现时定）**：snapshot 取在 `execute()` 开头，若用户在 **prompt 已发出、流式响应期间** 改 captureMode，本次 run 会按旧值完整跑完（预期行为）。需 GUI 给可见反馈（保存成功 toast 已含"下次 run 生效"；captureMode 项旁常驻标注"更改于下次对话生效"），避免"改了没生效"的困惑。**不做** run 内实时横幅（过度设计）——设置面板本就不在 run 进行中常开，toast + 常驻标注已覆盖。
 
 ### 4.4 重启路径（用户触发，安全）
 - GUI「重启浏览器」按钮 → `control/stop` → `core.start()` 自动合并 `settings.json` 的 proxy 进 `this.opts` → `control/start`。

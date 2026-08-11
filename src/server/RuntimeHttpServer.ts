@@ -1,7 +1,7 @@
 import * as http from 'node:http';
 import { RuntimeCore } from '../core/RuntimeCore.js';
 import { SessionWatcher, SessionStatus } from '../session/SessionWatcher.js';
-import { resolveProxy } from '../browser/BrowserManager.js';
+import type { SettingsPatch } from '../config/settings.js';
 
 export const DEFAULT_PORT = 8787;
 
@@ -130,13 +130,25 @@ export class RuntimeHttpServer {
         return this.json(res, result);
       }
       if (method === 'GET' && path === '/api/settings') {
-        return this.json(res, {
-          proxy: resolveProxy() ?? null,
-          note: 'PUT 热更新将在后续 PR 实现',
-        });
+        // Step 5：聚合有效值 + source provenance + pendingRestart（core.getSettings 含 proxy/captureMode/debug）
+        return this.json(res, this.core.getSettings());
       }
       if (method === 'PUT' && path === '/api/settings') {
-        return this.json(res, 501, { ok: false, message: 'settings 热更新将在后续 PR 实现' });
+        // Step 5：分类处理（captureMode/debug 热生效；proxy 仅持久化+标 pendingRestart，不自动重启）
+        const patch = (await this.readJson(req)) as SettingsPatch;
+        const r = this.core.applySettings(patch);
+        return this.json(res, r);
+      }
+      if (method === 'POST' && path === '/api/settings/restart') {
+        // Step 5 §4.4：应用新代理并重启 browser（用户触发，非 PUT 自动）。
+        // 顺序 stop→start（start 合并 settings.proxy）→ 清 pending→ 重连 watcher→ 广播。
+        console.log(`[airuntime] settings/restart：收到代理重启请求`);
+        await this.core.applyProxyAndRelaunch();
+        await this.ensureWatchers();
+        this.broadcastStatus();
+        const result = { ok: true, browserRunning: this.core.isBrowserRunning };
+        console.log(`[airuntime] settings/restart 完成：${JSON.stringify(result)}`);
+        return this.json(res, result);
       }
 
       const loginMatch = path.match(/^\/api\/providers\/(.+)\/login$/);

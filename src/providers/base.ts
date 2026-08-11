@@ -112,20 +112,23 @@ export interface ProviderAdapter {
   /**
    * 网络捕获：在 sendPrompt 之前挂 ResponseListener（Step 2）。
    * 配置驱动：仅当 config.protocol 存在且 NETWORK_CAPTURE 非 off 时生效。
+   * @param captureModeOverride 可选：由 ExecutionEngine 在 run 开头 snapshot 后传入，
+   *        保证单次 run 内 begin/capture 用同一值，杜绝 run 内翻转（Step 5 §4.3）。不传则回落 resolveCaptureMode。
    */
-  beginNetworkCapture?(context: BrowserContext): void;
+  beginNetworkCapture?(context: BrowserContext, captureModeOverride?: CaptureMode): void;
 
   /**
    * 双轨提取（Step 2）：网络捕获 + 选择器兜底，按 NETWORK_CAPTURE 模式选权威源。
    * - shadow（默认）：选择器为权威，网络结果仅记录相似度供 Step 3 验证
    * - primary：网络为权威，失败/空则回退选择器
    * - off：等价于 extractResponse
+   * @param opts.captureModeOverride 可选：run 开头 snapshot 的 captureMode，保证 run 内一致（Step 5 §4.3）。
    * @returns CaptureAnswerResult（.text 为最终应返回的回复）
    */
   captureAnswer?(
     page: Page,
     context: BrowserContext,
-    opts?: { netTimeoutMs?: number },
+    opts?: { netTimeoutMs?: number; captureModeOverride?: CaptureMode },
   ): Promise<CaptureAnswerResult>;
 
   /**

@@ -116,6 +116,26 @@
         flex-direction: column;
         gap: 2px;
       }
+      .set-input {
+        flex: 1;
+        background: #0a0c10;
+        border: 1px solid rgba(255, 255, 255, 0.12);
+        border-radius: 6px;
+        color: #e6e6e6;
+        padding: 5px 8px;
+        font-size: 12px;
+        font-family: "SF Mono", "Cascadia Code", Consolas, "Courier New", monospace;
+      }
+      .set-input:focus {
+        outline: none;
+        border-color: #1f6feb;
+      }
+      #save-settings-btn:not(:disabled) {
+        background: #1f6feb;
+      }
+      #restart-browser-btn:not(:disabled) {
+        background: #b3661e;
+      }
       .stream-badge {
         font-size: 12px;
         padding: 2px 8px;
@@ -153,6 +173,36 @@
       </label>
       <h2 class="section-title">在线状态</h2>
       <div id="provider-list" class="provider-list"></div>
+
+      <h2 class="section-title">设置</h2>
+      <div id="settings-status" class="muted" style="min-height: 16px"></div>
+      <div class="settings-group">
+        <label class="row" style="gap: 8px">
+          <span style="width: 92px">代理</span>
+          <input type="text" id="set-proxy" class="set-input" placeholder="http://127.0.0.1:7897（改后需重启）" />
+          <span id="set-proxy-source" class="muted"></span>
+        </label>
+        <label class="row" style="gap: 8px">
+          <span style="width: 92px">代理绕过</span>
+          <input type="text" id="set-proxy-bypass" class="set-input" placeholder="localhost,127.0.0.1,*.local" />
+          <span id="set-bypass-source" class="muted"></span>
+        </label>
+        <label class="row" style="gap: 8px">
+          <span style="width: 92px">调试日志</span>
+          <input type="checkbox" id="set-debug" />
+          <span id="set-debug-source" class="muted"></span>
+        </label>
+      </div>
+      <div class="section-title" style="font-size: 13px; margin: 10px 0 4px">捕获模式（每 provider）</div>
+      <div id="capture-mode-list" class="provider-list"></div>
+      <div class="row" style="gap: 10px; margin-top: 4px">
+        <button id="save-settings-btn">保存设置</button>
+        <button id="restart-browser-btn" disabled>重启浏览器（应用代理）</button>
+      </div>
+      <div class="muted" style="font-size: 11px; margin-top: 4px">
+        说明：捕获模式/调试日志保存后立即生效；代理保存后需点「重启浏览器」才生效。
+      </div>
+
       <h2 class="section-title">操作日志</h2>
       <div id="op-log" class="op-log"></div>
     </div>

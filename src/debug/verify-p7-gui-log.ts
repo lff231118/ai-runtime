@@ -61,6 +61,9 @@ function main(): void {
     .filter((e) => e.kind === 'op' && typeof e.msg === 'string')
     .map((e) => e.msg as string);
   const has = (re: RegExp): boolean => opMsgs.some((m) => re.test(m));
+  // 本次会话是否出现过「保存响应要求重启(requiresRestart:true)」——决定 G9b 是否硬性项。
+  // 若代理值未变（requiresRestart:false），重启按钮按设计禁用，不该强制要求 restart POST。
+  const needsRestart = opMsgs.some((m) => /requiresRestart":true/.test(m));
 
   // 关键验收事件断言（对齐 docs/p7-gui-acceptance-packaging-plan.md §3 G 项）。
   const checks = [
@@ -71,7 +74,9 @@ function main(): void {
     { id: 'G6', name: '触发登录', ok: has(/触发登录/) },
     { id: 'G6b', name: '登录保存确认', ok: has(/登录态已保存/) || has(/保存未执行/) },
     { id: 'G9', name: '设置保存 PUT /api/settings', ok: has(/PUT \/api\/settings/) },
-    { id: 'G9b', name: '代理重启 POST /api/settings/restart', ok: has(/POST \/api\/settings\/restart/) },
+    // G9b 条件项：仅当本次会话出现过「保存响应要求重启(requiresRestart:true)」时，才要求出现
+    // 重启 POST；若未改需重启的配置（如代理值未变），重启按钮按设计禁用，N/A 通过（非失败）。
+    { id: 'G9b', name: '代理重启 POST /api/settings/restart', ok: needsRestart ? has(/POST \/api\/settings\/restart/) : true, optional: !needsRestart },
   ];
 
   // 操作日志中显式失败/网络错误/未成功，视为 error 级（验收阻塞信号）。

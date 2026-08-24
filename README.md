@@ -16,6 +16,7 @@ Browser Runtime：把任意在 Chromium 里能跑的 AI Web 变成可被外部�
 | P4 CLI 入口 | ✅ 可用 | `airuntime run --provider <name> --prompt "..." [--headed] [--debug]` |
 | P5 GUI 面板 | ✅ 完成 | Step 1-5 全完成（Electron 最小闭环 / 在线状态 / 启停+操作日志 / 登录管理 / 设置面板）；设置面板 `f2f0490`（/api/settings GET/PUT/restart + captureMode/debug 热生效 + proxy 诚实要求重启） |
 | P6 常驻服务 | ✅ 完成 | HTTP 薄包装契约全实现（health/providers/control/settings/login/run + status/logs SSE）✅ + GUI spawn Core 子进程 `src/gui/main.ts` ✅ + `airuntime serve` 独立口子 ✅ + CLI run 复用常驻（连不上降级冷启动）✅(fb4031e 真机验证) + 登录后常驻生命周期回写 ✅(fde6bff，修 §6 不一致) |
+| P7 GUI 验收 + 打包收口 | 🔧 进行中 | 验收日志机制已落地：GUI 运行时把关键事件自动落盘 `data/debug/gui-events.log`（gitignored），`src/debug/verify-p7-gui-log.ts` 读取并断言 G1/G3/G6/G9 验收项齐全 + 有无错误；Electron 打包（坑1 spawn 改 node / 坑2 main 字段）待做 |
 
 > 关键架构/修复决策与已知局限见 [`docs/decisions-log.md`](docs/decisions-log.md)。
 
@@ -56,5 +57,19 @@ src/
   verify/      P(-1) 可行性验证脚本
 electron/      GUI 状态面板（P5）
 data/sessions/ storageState 存储
-docs/          方案文档
+  docs/          方案文档
 ```
+
+## GUI 验收日志（P7）
+
+GUI 运行时把关键事件（连接 8787 / 启停 / 登录 / 设置保存 / 重启 / 状态流重连）自动落盘到
+`data/debug/gui-events.log`（jsonl，gitignored，每次 GUI 启动以 `session:start` 分段）。
+
+真机验收流程：
+```bash
+npm run preelectron && npm run electron   # 带显示器机器，逐项点 G1-G11 后关窗
+npx tsx src/debug/verify-p7-gui-log.ts    # 读日志，断言关键验收项齐全 + 有无错误，出报告到 data/debug/p7-gui-log-report.json
+```
+workbuddy 直接读该日志/报告即可，无需人工把验收现象贴回对话。
+
+> 这是「验收闭环优先自动落盘」约定的落地（见 docs/p7-gui-acceptance-packaging-plan.md）。

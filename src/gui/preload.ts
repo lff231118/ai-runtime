@@ -10,6 +10,10 @@ const api = {
   pingCore(): void {
     ipcRenderer.send('core:ping');
   },
+  // P7：把 GUI 操作/状态事件发给主进程落盘（验收日志，免人工贴报告）。
+  logGuiEvent(entry: unknown): void {
+    ipcRenderer.send('gui:log-event', entry);
+  },
 };
 
 contextBridge.exposeInMainWorld('airuntime', api);

@@ -8,6 +8,7 @@
 //   - 重复起 serve 遇 EADDRINUSE 视为「Core 已在别处跑」，直接报错退出，不静默复用。
 
 import { app, BrowserWindow, ipcMain } from 'electron';
+import * as fs from 'node:fs';
 import { spawn, type ChildProcess } from 'node:child_process';
 import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -22,6 +23,9 @@ const HEALTH_URL = `http://127.0.0.1:${PORT}/api/health`;
 const REPO_ROOT = path.resolve(__dirname, '..', '..');
 const SERVE_BIN = path.join(REPO_ROOT, 'node_modules', '.bin', 'tsx.cmd');
 const SERVE_ENTRY = path.join(REPO_ROOT, 'dist', 'cli', 'index.js');
+// P7：GUI 运行事件自动落盘（验收日志，gitignored，供 workbuddy 直接读取，免去人工贴报告）。
+const GUI_DEBUG_DIR = path.join(REPO_ROOT, 'data', 'debug');
+const GUI_EVENT_LOG = path.join(GUI_DEBUG_DIR, 'gui-events.log');
 
 let coreChild: ChildProcess | null = null;
 let mainWindow: BrowserWindow | null = null;
@@ -105,6 +109,13 @@ function pushStatus(payload: unknown): void {
 
 async function main(): Promise<void> {
   await app.whenReady();
+  // P7：每次 GUI 启动开一个新 session 段（供 verify 脚本只分析最近一次验收）。
+  try {
+    fs.mkdirSync(GUI_DEBUG_DIR, { recursive: true });
+    fs.appendFileSync(GUI_EVENT_LOG, JSON.stringify({ ts: new Date().toISOString(), kind: 'session', event: 'start' }) + '\n');
+  } catch {
+    /* 忽略 */
+  }
   createWindow();
 
   // GUI 启动即尝试连 / 起 Core，并把连通状态推给渲染层。
@@ -138,6 +149,17 @@ app.on('window-all-closed', () => {
 ipcMain.on('core:ping', async (event) => {
   const alive = await pingHealth();
   event.sender.send('core:status', { connected: alive, port: PORT });
+});
+
+// P7：渲染层经此通道把 GUI 操作/状态事件落盘到 gui-events.log（fire-and-forget，写入失败不影响 GUI）。
+ipcMain.on('gui:log-event', (_event, entry: unknown) => {
+  try {
+    fs.mkdirSync(GUI_DEBUG_DIR, { recursive: true });
+    const base = entry && typeof entry === 'object' ? (entry as Record<string, unknown>) : { msg: String(entry) };
+    fs.appendFileSync(GUI_EVENT_LOG, JSON.stringify({ ts: new Date().toISOString(), ...base }) + '\n');
+  } catch {
+    /* 日志写入失败不应影响 GUI 主流程 */
+  }
 });
 
 // 进程退出时清理：若本 GUI 拉起了 Core 子进程，一并结束，避免孤儿。

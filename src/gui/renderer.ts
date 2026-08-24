@@ -165,6 +165,7 @@ function openStream(port: number): void {
   es.onerror = () => {
     streamBadge.textContent = '状态流重连中…';
     streamBadge.className = 'stream-badge reconnecting';
+    api.logGuiEvent({ kind: 'stream', event: 'error' });
   };
 }
 
@@ -217,6 +218,8 @@ function logOp(msg: string): void {
   line.textContent = `[${new Date().toLocaleTimeString()}] ${msg}`;
   opLog.append(line);
   opLog.scrollTop = opLog.scrollHeight;
+  // P7：所有 GUI 操作日志自动落盘（覆盖启停/登录/设置保存/重启等验收项），供 workbuddy 直接读取。
+  try { api.logGuiEvent({ kind: 'op', msg }); } catch { /* 忽略 */ }
 }
 
 // 直连 localhost control 端点（CORS * 已开、无 CSP、不被代理拦 —— Step 2 已实证）。
@@ -492,10 +495,12 @@ function onCoreStatus(payload: CoreStatusPayload): void {
   // 时序守卫：缺 port 绝不开连（Step 1 Bug 7 同类，防 127.0.0.1:undefined 建连）。
   if (payload.connected && typeof payload.port === 'number') {
     currentPort = payload.port; // Step 3：control 端点所需 port
+    api.logGuiEvent({ kind: 'core', event: 'connected', reused: payload.reused ?? false, port: payload.port });
     openStream(payload.port);
     void loadSettings(); // Step 5：连通后填充设置面板
   } else {
     currentPort = null;
+    api.logGuiEvent({ kind: 'core', event: 'disconnected', error: payload.error });
     closeStream();
   }
 }
@@ -503,6 +508,7 @@ function onCoreStatus(payload: CoreStatusPayload): void {
 const api = (window as unknown as { airuntime: {
   onCoreStatus: (cb: (p: CoreStatusPayload) => void) => void;
   pingCore: () => void;
+  logGuiEvent: (entry: unknown) => void;
 } }).airuntime;
 
 api.onCoreStatus(onCoreStatus);

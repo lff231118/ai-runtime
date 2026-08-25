@@ -36,6 +36,9 @@ const GUI_EVENT_LOG = path.join(GUI_DEBUG_DIR, 'gui-events.log');
 
 let coreChild: ChildProcess | null = null;
 let mainWindow: BrowserWindow | null = null;
+// 自愈状态：coreShuttingDown=true 表示 GUI 主动退出（不再自动重启）；coreRestarting 防重入。
+let coreShuttingDown = false;
+let coreRestarting = false;
 
 async function pingHealth(timeoutMs = 1500): Promise<boolean> {
   const ctrl = new AbortController();
@@ -87,11 +90,28 @@ async function connectOrSpawnCore(): Promise<{ reused: boolean }> {
   coreChild.on('error', (err) => {
     console.error('[gui] Core 子进程启动失败:', err);
   });
-  coreChild.on('exit', (code) => {
-    if (code !== null && code !== 0) {
-      console.warn(`[gui] Core 子进程退出，code=${code}`);
-    }
+  coreChild.on('exit', (code, signal) => {
     coreChild = null;
+    // 自愈：非主动退出（GUI 关闭 / 信号终止）时，Core 异常崩溃要自动拉起，
+    // 否则「GUI 活着但 8787 死透」——违反 「exe 在跑 = 服务在跑」。
+    if (coreShuttingDown) return;
+    console.warn(`[gui] Core 子进程异常退出 code=${code ?? 'null'} signal=${signal ?? 'null'}，准备自动重启`);
+    pushStatus({ connected: false, error: `core exited (${code ?? signal})` });
+    if (coreRestarting) return;
+    coreRestarting = true;
+    // 延迟重启，给崩溃现场留日志落盘窗口；避免崩溃循环瞬秒刷屏。
+    setTimeout(async () => {
+      coreRestarting = false;
+      if (coreShuttingDown) return;
+      try {
+        const r = await connectOrSpawnCore();
+        pushStatus({ connected: true, reused: r.reused, port: PORT });
+      } catch (e) {
+        console.error('[gui] Core 自动重启失败:', e);
+        pushStatus({ connected: false, error: String(e instanceof Error ? e.message : e) });
+        // 保活 GUI；渲染层下次 core:ping 或用户重启仍可再触发。
+      }
+    }, 1500);
   });
   const ok = await waitForHealth();
   if (!ok) {
@@ -186,6 +206,7 @@ ipcMain.on('gui:log-event', (_event, entry: unknown) => {
 
 // 进程退出时清理：若本 GUI 拉起了 Core 子进程，一并结束，避免孤儿。
 function cleanup(): void {
+  coreShuttingDown = true; // 标记为主动退出，exit 回调不再自动重启
   if (coreChild) {
     coreChild.kill();
     coreChild = null;

@@ -47,42 +47,61 @@ export class ResponseListener {
   /** 挂到 context（在 sendPrompt 之前调用） */
   attach(context: BrowserContext): void {
     context.on('response', this.onResponse);
+    // 防御纵深：context 关闭时摘除监听并失败化，避免关闭后的延迟 response 事件访问已销毁对象
+    // （page 跳登录页 / 会话失效时 target page 被关，旧监听访问 response.body() 会抛错），
+    // 也避免捕获因 context 关闭而永久挂起——fail 让上层优雅降级回选择器。
+    context.on('close', this.onContextClose);
   }
 
   /** 移除监听，避免泄漏到下一次 capture */
   detach(context: BrowserContext): void {
     context.off('response', this.onResponse);
+    context.off('close', this.onContextClose);
   }
 
-  private readonly onResponse = async (response: Response): Promise<void> => {
-    if (this.matched || this.settled) return; // 只取时间窗内第一个匹配
-    if (!this.matches(response)) return;
-    this.matched = true;
-    this.matchedResolveFn();
+  /**
+   * 整个回调包进 async IIFE + try/catch。
+   * 关键修复（实测崩溃根因）：原先 `response.request().method()` 等语句在 try 之外，
+   * page/context 已关闭时同步抛错 → `onResponse` 的 promise 被 Playwright 事件发射器丢弃
+   * → unhandled rejection → `triggerUncaughtException` → 整个 Core/HTTP 进程退出。
+   * 现在任何异常都收敛为 `fail()`，绝不让单个 provider 的偶发错误拖垮共享服务进程。
+   */
+  private readonly onResponse = (response: Response): void => {
+    void (async () => {
+      try {
+        if (this.matched || this.settled) return; // 只取时间窗内第一个匹配
+        if (!this.matches(response)) return;
+        this.matched = true;
+        this.matchedResolveFn();
 
-    try {
-      // 显式 UTF-8 解码原始字节：绕过 Playwright 按 Content-Type charset 的解码（claude 乱码修复）。
-      // 首字丢失根因在协议解析层（object-v 种子帧），与读 body 时机无关，故此处直接内联读取即可。
-      // decodeBodyBuffer 额外防御 claude 专属的「双重编码」损坏：claude 的 text/event-stream 缺/错
-      // charset 时，response.body() 返回的是「干净 UTF-8 被按 CP1252 读一遍再 UTF-8 重编码」的字节，
-      // 此处检测到特征即还原（对干净中文/英文/ASCII 是恒等变换，零副作用）。
-      const buf = (await response.body()) ?? Buffer.alloc(0);
-      const body = decodeBodyBuffer(buf);
-      if (body.length > MAX_BODY_BYTES) {
-        this.fail(new Error(`response body too large (${body.length} > ${MAX_BODY_BYTES})`));
-        return;
-      }
-      const result = parseProtocol(this.cfg, body);
-      if (result.parseError) {
-        // 类型 X（我方解析问题）：页面已渲染完整，仍返回尽力文本，交由上层 fallback 判定
+        // 显式 UTF-8 解码原始字节：绕过 Playwright 按 Content-Type charset 的解码（claude 乱码修复）。
+        // 首字丢失根因在协议解析层（object-v 种子帧），与读 body 时机无关，故此处直接内联读取即可。
+        // decodeBodyBuffer 额外防御 claude 专属的「双重编码」损坏：claude 的 text/event-stream 缺/错
+        // charset 时，response.body() 返回的是「干净 UTF-8 被按 CP1252 读一遍再 UTF-8 重编码」的字节，
+        // 此处检测到特征即还原（对干净中文/英文/ASCII 是恒等变换，零副作用）。
+        const buf = (await response.body()) ?? Buffer.alloc(0);
+        const body = decodeBodyBuffer(buf);
+        if (body.length > MAX_BODY_BYTES) {
+          this.fail(new Error(`response body too large (${body.length} > ${MAX_BODY_BYTES})`));
+          return;
+        }
+        const result = parseProtocol(this.cfg, body);
+        if (result.parseError) {
+          // 类型 X（我方解析问题）：页面已渲染完整，仍返回尽力文本，交由上层 fallback 判定
+          this.resolveFn(result.text);
+          return;
+        }
         this.resolveFn(result.text);
-        return;
+      } catch (err) {
+        // 类型 Y（对方真中断 / page 已关闭）：流中途断线 / reset / loadingFailed / response 已失效 → 抛错
+        this.fail(err instanceof Error ? err : new Error(String(err)));
       }
-      this.resolveFn(result.text);
-    } catch (err) {
-      // 类型 Y（对方真中断）：流中途断线 / reset / loadingFailed → response.body() 抛错
-      this.fail(err instanceof Error ? err : new Error(String(err)));
-    }
+    })();
+  };
+
+  /** context 关闭兜底：让捕获优雅失败而非永久挂起或被关闭后的延迟事件击中已销毁对象 */
+  private readonly onContextClose = (): void => {
+    this.fail(new Error('BrowserContext closed before response captured'));
   };
 
   private fail(err: Error): void {
@@ -102,7 +121,12 @@ export class ResponseListener {
       typeof this.cfg.host === 'string' ? url.host === this.cfg.host : this.cfg.host.test(url.host);
     if (!hostOk) return false;
     if (!this.cfg.pathnamePattern.test(url.pathname)) return false;
-    if (response.request().method() !== 'POST') return false;
+    // 防御：page/context 已关闭时 response.request() 可能抛错，绝不许漏出成 unhandled rejection
+    try {
+      if (response.request().method() !== 'POST') return false;
+    } catch {
+      return false;
+    }
     return true;
   }
 

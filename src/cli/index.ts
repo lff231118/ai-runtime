@@ -89,6 +89,16 @@ program
   .description('启动常驻 HTTP 服务（P6），暴露 REST+SSE 端点供 GUI/CLI 调用')
   .option('--port <port>', 'HTTP 监听端口（默认 8787，可被 AIRUNTIME_HTTP_PORT 覆盖）')
   .action(async (opts) => {
+    // P0 韧性兜底（2026-08-25 实测）：Core 作为常驻 HTTP 服务，任何未被业务捕获的异常
+    // （如浏览器事件回调里的偶发错误、已关闭 page 的延迟响应）绝不允许崩进程——
+    // 否则 8787 服务随 Core 一起死，违反「exe 在跑 = 服务在跑」。注册全局兜底：记录并继续，
+    // 不让单个 provider 的偶发错误拖垮共享服务。仅作用于 serve（常驻）模式，不影响短命的 run/login。
+    process.on('uncaughtException', (err) => {
+      console.error('[airuntime][SAFETY] uncaughtException（已兜住，服务继续）:', err?.stack || String(err));
+    });
+    process.on('unhandledRejection', (reason) => {
+      console.error('[airuntime][SAFETY] unhandledRejection（已兜住，服务继续）:', String(reason));
+    });
     const port =
       opts.port !== undefined
         ? Number(opts.port)
@@ -143,7 +153,18 @@ async function runViaServer(
     }
     return null;
   }
-  const data = (await res.json()) as { markdown?: string };
+  const data = (await res.json()) as {
+    ok?: boolean;
+    code?: string;
+    message?: string;
+    markdown?: string;
+  };
+  if (data.ok === false) {
+    console.warn(
+      `[airuntime] 常驻服务返回错误 code=${data.code ?? '?'}：${data.message ?? ''}，降级本地冷启动`,
+    );
+    return null;
+  }
   if (typeof data.markdown !== 'string') {
     console.warn('[airuntime] 常驻服务响应缺少 markdown 字段，降级本地冷启动');
     return null;

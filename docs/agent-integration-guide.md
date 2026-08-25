@@ -1,0 +1,174 @@
+# AI Runtime — Agent 调用使用文档（外部集成指南）
+
+> 适用对象：需要把 AI Runtime 当作"模型执行节点"来调用的外部 Agent（如 Hermes、OpenClaw）。
+> 适用版本：AI Runtime v2（`dist/cli/index.js` + `RuntimeHttpServer`，commit `d9db531` 起）。
+
+## 0. 一句话结论
+
+**可以调用。** 只要本机运行着 `AI Runtime.exe`，它就会在本地 `127.0.0.1:8787` 自动起一个 HTTP 服务。Agent（Windows 上的 Hermes、或 WSL 里的 OpenClaw）向这个服务发 HTTP 请求（或跑一条 CLI 命令），就能把 `chatgpt / claude / gemini / deepseek / qwen` 当作统一的可调用节点来用——**不需要 Agent 自己持有这些模型的 API key**。
+
+设计定位：AI Runtime 是 **Browser Runtime（传输层）**，不是智能层。它把浏览器里的 AI Web 变成可被统一调用的执行节点；模型本身的智能来自各家 Web 产品。
+
+## 1. 架构（调用前必读）
+
+```
+[ 你的 Agent ]
+     │  HTTP  POST /api/providers/{provider}/run
+     ▼
+[ AI Runtime.exe (GUI) ]  ──spawn──▶  [ Core 常驻进程 ]
+     │                                      │  node dist/cli/index.js serve --port 8787
+     │                                      ▼
+     │                            RuntimeHttpServer @ 127.0.0.1:8787
+     │                                      │
+     │                                      ▼
+     │                            Chromium（headed，常驻复用）
+     │
+     └──── Agent 也可直接跑 `airuntime run` 命令（复用同一 Core 或冷启动）────┘
+```
+
+> **韧性（2026-08-25 修复）**：Core 进程已加全局异常兜底 + GUI 自愈——单个 provider 调用出错（包括会话失效导致 page 关闭）**不会再拖垮整个 8787 服务**；Core 若异常退出，GUI 会在 ~1.5s 后自动重启它。因此「exe 在跑 ≈ 服务在跑」现在成立。
+
+- `AI Runtime.exe` 启动 → 自动 spawn 一个 Core 子进程，监听 **`127.0.0.1:8787`**（仅本机回环，不暴露到公网）。
+- 这个 8787 服务就是 Agent 的调用入口。**exe 在跑 = 服务在跑。**
+
+## 2. 前置条件（由人类做一次，Agent 不能代劳）
+
+1. **`AI Runtime.exe` 正在运行。**
+2. **浏览器已启动**：exe 启动后**不会**自动开浏览器，需要点 GUI 里的「启动」按钮，或让 Agent 发一次 `POST /api/control/start`（见 §4）。否则 `/run` 会报 `Browser not launched`。
+3. **每个 provider 至少人工登录过一次**（登录态存到 `data/sessions/{provider}.json`）。登录涉及验证码 / 人机校验，**Agent 无法自动完成**，必须由人类在浏览器里登完。此后 session 会自动续期（每次 `/run` 后核心会 `save` 落盘最新态）。
+
+> 未完成第 3 步就调 `/run`，核心会进入"首次登录流程"并等待人工操作，最终超时失败。所以**调用前先确认目标 provider 已登录**。
+
+## 3. 方式 A：HTTP API（★ 推荐，语言无关）
+
+Agent 只需能发 HTTP 请求即可，**不需要 Node.js**。
+
+### 3.1 健康检查（建议每次调用前先探）
+
+```
+GET http://127.0.0.1:8787/api/health
+→ { "ok": true, "version": "1.0.0", "browserRunning": true }
+```
+
+先用这个确认服务在线、且 `browserRunning:true`（若为 `false` 就先发 `control/start`）。
+
+### 3.2 核心调用：执行一次 Prompt
+
+```
+POST http://127.0.0.1:8787/api/providers/{provider}/run
+Content-Type: application/json
+
+{ "prompt": "用一句话解释什么是量子纠缠" }
+```
+
+响应：
+
+```json
+{ "markdown": "量子纠缠是指……（模型返回的 Markdown 正文）" }
+```
+
+- `{provider}` ∈ `chatgpt` / `claude` / `gemini` / `deepseek` / `qwen`
+- 请求体可选字段：`loginTimeoutMs`（默认 600000，即 10 分钟）、`debug: true`（排错时打印页面信息）
+
+#### 示例（curl）
+
+```bash
+curl -s -X POST http://127.0.0.1:8787/api/providers/deepseek/run \
+  -H "Content-Type: application/json" \
+  -d '{"prompt":"用一句话解释什么是量子纠缠"}'
+```
+
+#### 示例（Python）
+
+```python
+import requests
+r = requests.post(
+    "http://127.0.0.1:8787/api/providers/deepseek/run",
+    json={"prompt": "用一句话解释什么是量子纠缠"},
+    timeout=600,
+)
+print(r.json()["markdown"])
+```
+
+#### 示例（Node.js / OpenClaw）
+
+```js
+const res = await fetch("http://127.0.0.1:8787/api/providers/deepseek/run", {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({ prompt: "用一句话解释什么是量子纠缠" }),
+});
+const { markdown } = await res.json();
+console.log(markdown);
+```
+
+> 服务已设 `Access-Control-Allow-Origin: *`，即使是浏览器内运行的 Agent 也能跨域调用。
+
+## 4. 方式 B：CLI 命令 `airuntime run`
+
+项目自带 CLI（`src/cli/index.ts`）。**注意：当前打包产物里只有 `AI Runtime.exe`（GUI），CLI 是随包的一段 Node 脚本 `dist/cli/index.js`，没有独立的 `airuntime.exe` 可执行文件。** Agent 要"用 CLI"需这样调：
+
+```bash
+node "<AI Runtime 安装目录>/resources/app/dist/cli/index.js" run \
+  --provider deepseek \
+  --prompt "用一句话解释什么是量子纠缠"
+```
+
+- 它会**优先连本机 8787 的常驻服务**（命中则复用已开的浏览器，零冷启动）；连不上才降级为本地冷启动（自己开浏览器，较慢）。
+- `--headed`：仅冷启动路径生效，让浏览器可见。
+- 输出：在 `===== MARKDOWN =====` 分隔符之间打印模型回复。
+
+> 若希望 Agent 能更干净地"只敲 `airuntime run`"，可后续加一个薄的 `.cmd` / `.exe` 包装把 `node dist/cli/index.js` 与路径固化。这是个小增强，当前不影响通过 HTTP 调用（见 §3）。
+
+## 5. 端点速查表
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| GET | `/api/health` | 健康检查（含 `browserRunning`） |
+| GET | `/api/providers` | 列出已注册 provider 及其在线状态 |
+| POST | `/api/control/start` | **启动浏览器**（body 可带 `{"offscreen": true}` 让窗口在屏幕外运行） |
+| POST | `/api/control/stop` | 关闭浏览器 |
+| POST | `/api/providers/{name}/run` | **执行 prompt**：成功返回 `{ok:true, markdown}`；失败返回 `{ok:false, code, message}`（见 §8） |
+| POST | `/api/providers/{name}/login` | 打开浏览器让你登录（一般人工触发，Agent 不用） |
+| POST | `/api/providers/{name}/login/confirm` | 「我已登完·保存」 |
+| GET | `/api/stream/status` | SSE：实时状态流 |
+| GET | `/api/stream/logs` | SSE：Core 日志流 |
+| GET / PUT | `/api/settings` | 读取 / 修改设置（代理、captureMode、debug） |
+
+## 6. 推荐的最小 Agent 工作流
+
+```
+1. GET  /api/health                 → 确认 ok 且 browserRunning:true
+2. 若 browserRunning:false          → POST /api/control/start   （只需一次，浏览器常驻）
+3. POST /api/providers/{provider}/run  {prompt}  → 取回 markdown
+4. 若报 Browser not launched        → 回到第 2 步
+```
+
+浏览器启动一次后会常驻复用，后续 `/run` 都很快（不再重复开浏览器）。
+
+## 7. 注意事项 / 排错
+
+- **`gemini` 不稳定**：Google 风控可能触发 429，不建议作为主力节点（见项目 `docs/decisions-log.md` §1）。其余 4 个稳定可用。
+- **WSL / OpenClaw 网络**：WSL2 的 `127.0.0.1` 默认与 Windows 主机网络隔离，直接访问 `127.0.0.1:8787` 可能连不上。解决：用 Windows 主机 IP（WSL 内通常取 `cat /etc/resolv.conf` 的 nameserver 地址）代替 `127.0.0.1`；或确认 Win11 的 WSL `localhostForwarding` 已开启。Windows 本机的 Hermes 直接用 `127.0.0.1` 即可。
+- **首次 / 冷启动较慢**：浏览器从零开 + 页面加载 + 模型思考，单次可能 30s~数分钟；常驻复用后通常快很多。调用方 `timeout` 设大一些（≥ 600s）。
+- **可见窗口**：浏览器是 headed（可见）的，运行时桌面上会有一个 Chromium 窗口；若想隐藏，可在 `control/start` 时传 `{"offscreen": true}`。
+- **排错日志**：Core 输出落在 `core-stdio.log`。**注意路径**：开发运行时是仓库根 `data/debug/core-stdio.log`；用打包后的 `AI Runtime.exe` 跑时，实际在 `release/win-unpacked/resources/app/data/debug/core-stdio.log`（即 `resources/app/` 之下，文档之前少写了一层 `resources/app`）。GUI 事件在同级 `gui-events.log`。调用异常时先看这两个文件。
+
+## 8. 错误处理速查
+
+| 现象 | 含义 / 解决 |
+|---|---|
+| `ECONNREFUSED` / 连不上 | `AI Runtime.exe` 没在跑，或 WSL 网络隔离 → 启动 exe / 改用 Windows 主机 IP。Core 若刚崩，GUI 会在 ~1.5s 自动拉起，稍等再试 |
+| `502` / 空响应 | 连接或代理层错误（core 进程不在 / 请求经代理转发失败）。先确认 exe 在跑并重启 exe；现在 `/run` 已改为返回结构化错误而非崩进程，正常失败不会再出 502 |
+| `/run` 返回 `{ok:false, code:"BROWSER_NOT_STARTED"}` | 浏览器没启动 → 先 `POST /api/control/start` |
+| `/run` 返回 `{ok:false, code:"SESSION_INVALID"}` | 该 provider 登录态失效（页面跳登录页）→ **人工重新登录一次**；本调用会把该 provider 在 `/api/providers` 里的状态翻成 `expired`，不再虚假报 `online` |
+| `/run` 返回 `{ok:false, code:"RUN_FAILED"}` | 其它运行期错误，看 `message` 字段定位 |
+| `/api/providers` 里某 provider = `expired` | 登录态过期（≠ 没登录过）。先人工重登，再调用 |
+| `/api/providers` 里某 provider 报 `online` 但调用失败 | `online` 是「尽力而为」：基于 session 文件存在 + 在线探测，探测窗口内可能乐观误报。调用方**务必处理 `/run` 的 `ok:false`**，不要盲信 `online` |
+| `/run` 走完但超时 / 停在登录 | 该 provider 未登录 → 人工登一次 |
+| `404 not found` | 路径 / 方法拼错，对照 §5 |
+| gemini 报 429 | Google 风控，换其他 provider 或将其改回 shadow 模式 |
+
+> `/run` 的错误统一结构：`{ "ok": false, "code": "BROWSER_NOT_STARTED" | "SESSION_INVALID" | "RUN_FAILED", "message": "<可读错误>", "provider": "<name>" }`。调用方用 `ok` 字段判断是否成功，用 `code` 区分失败类型。
+
+> ⚠️ **已知局限（启发式，非结构化判定）**：`SESSION_INVALID` 是靠**错误文案正则**（`/Target page|context or browser has been closed|已关闭|login|登录/i`）命中分类的，不是靠错误类型 / 错误码本身。当前已知的「页面跳登录页 → target page 关闭」场景能命中；但若 Playwright 未来改了报错措辞、或出现另一种 session 失效但文案不同的错误，正则会静默匹配不上、退化成笼统的 `RUN_FAILED`，「假在线」问题可能在那种场景下悄悄复发。排查「assumed online 但实际不可用」时，第一时间想到这里（对应源码 `RuntimeHttpServer.ts` 的 `\run` handler）。

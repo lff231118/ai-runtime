@@ -201,11 +201,28 @@ export class RuntimeHttpServer {
       if (method === 'POST' && runMatch) {
         const name = decodeURIComponent(runMatch[1]);
         const body = await this.readJson(req);
-        const markdown = await this.core.run(name, String(body.prompt ?? ''), {
-          loginTimeoutMs: typeof body.loginTimeoutMs === 'number' ? body.loginTimeoutMs : undefined,
-          debug: body.debug === true,
-        });
-        return this.json(res, { markdown });
+        try {
+          const markdown = await this.core.run(name, String(body.prompt ?? ''), {
+            loginTimeoutMs: typeof body.loginTimeoutMs === 'number' ? body.loginTimeoutMs : undefined,
+            debug: body.debug === true,
+          });
+          return this.json(res, { ok: true, markdown });
+        } catch (e) {
+          // P1 结构化错误（2026-08-25 实测）：原先 /run 失败只抛 500 或空 markdown，调用方无法区分。
+          // 现在统一返回 { ok:false, code, message }，让 agent 能据此决策（而非误以为服务宕机）。
+          const msg = String((e as Error)?.message ?? e).split('\n')[0];
+          const code = /not launched/i.test(msg)
+            ? 'BROWSER_NOT_STARTED'
+            : /Target page|context or browser has been closed|已关闭|login|登录/i.test(msg)
+              ? 'SESSION_INVALID'
+              : 'RUN_FAILED';
+          // 登录态失效 → 把该 provider 标 offline，使 /api/providers 不再虚假报 online（消除「假在线」）。
+          if (code === 'SESSION_INVALID') {
+            this.liveStatus.set(name, 'offline');
+            this.broadcastStatus();
+          }
+          return this.json(res, 200, { ok: false, code, message: msg, provider: name });
+        }
       }
 
       // ---- SSE ----

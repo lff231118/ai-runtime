@@ -1,0 +1,33 @@
+# P7b — Electron 打包配置（electron-builder）
+#
+# 关键决策：
+#   asar: false —— GUI 主进程会 spawn 一个独立 node 进程跑 dist/cli/index.js（serving Core），
+#   该子进程需直读 node_modules/playwright、commander 等。若 asar:true 则这些文件被归档、
+#   外部 node 无法直接读取，必须逐项 asarUnpack（脆弱）。对开发/内部工具，关闭 asar 最稳，
+#   启动稍慢但无路径陷阱。后续若要重新开启 asar，必须 asarUnpack：
+#     dist/cli/**, dist/core/**, dist/server/**, dist/providers/**, node_modules/playwright*,
+#     node_modules/commander —— 否则子进程 node 启动即失败。
+appId: com.lff231118.airuntime
+productName: AI Runtime
+copyright: Copyright © 2026
+directories:
+  output: release
+  buildResources: build
+files:
+  - package.json
+  - dist/**/*
+  - node_modules/**/*
+asar: false
+# npmRebuild: false —— 跳过「打包前 rebuild 原生依赖」（app-builder-lib 类型定义：
+# "Whether to rebuild native dependencies before starting to package the app"，默认 true）。
+# 本项目 playwright 仅在「系统 node 起的 Core 子进程」里用，Electron 主进程不 require 它，
+# 无需按 electron ABI 重新编译；之前默认 true 卡在 playwright 原生模块 rebuild，设 false 跳过。
+npmRebuild: false
+win:
+  target:
+    - nsis
+  artifactName: ${productName}-${version}-setup.${ext}
+mac:
+  target:
+    - dmg
+  category: public.app-category.developer-tools

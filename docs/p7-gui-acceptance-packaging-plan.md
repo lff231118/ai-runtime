@@ -68,20 +68,31 @@
 ### 4.1 引入 electron-builder
 - 加 devDependency `electron-builder`，新增 `electron-builder.yml`（或并入 `package.json.build`）。
 - 关键配置：
-  - `main: dist/gui/main.js`（修坑 2，见 §4.3）。
+  - `main: dist/gui/main.js`（修坑 2，见 §4.3；**已落地**）。
   - `files` 纳入 `dist/**`、`package.json`、`node_modules`（playwright/commander 等）。
-  - `asar: true` + `asarUnpack: ["dist/cli/**","dist/core/**"]`（修坑 1，见 §4.2）。
+  - **`asar: false`**（修坑 1 配合项，见 §4.2；**已落地**）。GUI 主进程 spawn 独立 node 跑 `dist/cli/index.js` 起 Core，子进程需直读 `node_modules/playwright` 等；关 asar 让文件留在真实文件系统，省去脆弱的 `asarUnpack` 逐项枚举。对开发/内部工具完全可接受。若日后要重开 asar，必须 `asarUnpack: ["dist/cli/**","dist/core/**","dist/server/**","dist/providers/**","node_modules/playwright*","node_modules/commander"]`，否则子进程 node 启动即失败。
   - `directories.output: release/`。
 
 ### 4.2 修坑 1：spawn 用 node 跑编译产物（保持子进程模型，不碰 §5 架构）
-- **推荐修法 B（最小架构变动）**：`main.ts` 不再用 `tsx.cmd`，改为 spawn **打包后可靠的 node**：
-  - `SERVE_BIN` 取系统 `node`（打包后用户机器通常带 node；若不确定，构建期把 node 二进制随包并 `asarUnpack`）。
+- **修法 B（最小架构变动，已落地 + 实证通过）**：`main.ts` 不再用 `tsx.cmd`，改为 spawn 独立 node 跑编译产物：
   - `SERVE_ENTRY = dist/cli/index.js`（已是编译产物，无需 tsx）。
-  - 因 asar 内 .js 不能被外部 `node` 直接跑，须 `asarUnpack` 把 `dist/cli/**` + `dist/core/**` 解到 `app.asar.unpacked`，`SERVE_ENTRY` 指向解包后的绝对路径。
+  - `SERVE_BIN` 分级解析（`resolveNodeBin()`）：① 显式 `AIRUNTIME_NODE_BIN` 覆盖；② 随包 `asarUnpack` 的 `dist/node-bin/node[.exe]`（构建期复制 → 自包含，不依赖用户机 PATH）；③ 退回系统 PATH 的 `node`。
+  - 实证：本地 harness `src/debug/verify-p7b-spawn-node.ts` 用真实 node spawn `dist/cli/index.js serve --port 8771`，`/api/health` 200 就绪（PASS，EXIT=0）——确认「独立 node 能跑编译产物当 server」成立。
+  - 因采用 `asar:false`（见 §4.1），`dist/cli/index.js` 及其依赖（含 `node_modules/playwright`）都在真实文件系统，外部 node 可直接读取，无需解包路径技巧。
 - **Fallback 修法 C（若 B 在真机踩 asar/node 路径坑）**：GUI 主进程**直接 import `RuntimeCore` + `RuntimeHttpServer`** 在自身进程内 `listen()`，放弃 spawn 子进程。注意：此修法动 decisions-log §5「Core 独立进程」字面决策，须记 decisions-log 修订 + 重新评审（§5 的隔离精神「renderer 崩不影响 Core」在 C 下仍满足，因为 renderer 是独立渲染进程；但「main 进程崩 → Core 也崩」确实丢失，需明示权衡）。**C 仅作 B 失败时的升级路径，不默认采用**，避免夹带架构重构（违背 `p5-gui-architecture.md` §8.1 收窄精神）。
-- **实现期实证顺序**：先本地测 `spawn('node', [dist/cli/index.js, 'serve'])` 能否起 Core（本地 node 在 PATH）；确认 OK 再决定 asarUnpack 细节。不提前假设。
+- **实证门槛已跨过**：上述 harness 即「先拿真实数据再动手」的落地——确认 node 能起 Core 后才定 `asar:false`/打包细节，未提前假设路径通。
 
-### 4.3 修坑 2：`package.json.main`
+#### 4.2.1 验证边界声明（2026-08-25 补 · 回应「PATH 无关性」质询）
+- 为区分「spawn+node 机制可行」与「当前开发环境下可行」两句话，新增 harness `src/debug/verify-p7b-node-resolution.ts`，直接 import 真实 `resolveNodeBin()` 跑三场景（报告落 `data/debug/p7b-node-resolution-report.json`，gitignored）：
+  - **场景 A（默认 dev 环境，PATH 含 node）**：`resolveNodeBin()` → `node`，spawn 成功，`/api/health` 200 → **PASS**。结论：机制在「node 可解析」时可行；当前开发环境可行。
+  - **场景 B（PATH 清空且无 `AIRUNTIME_NODE_BIN`，模拟用户机无 node）**：`resolveNodeBin()` → 裸 `node`，spawn **ENOENT 失败** → **CONFIRMED_RISK**（行为符合预期）。
+  - **场景 C（显式 `AIRUNTIME_NODE_BIN` → 可用 node）**：`resolveNodeBin()` 返回该绝对路径，spawn 成功 → **PASS**。结论：PATH 无关的逃逸通道（覆盖变量）已验证可用。
+- **诚实边界（切勿在 P7b 收口时默认当成「打包后已验证」）**：
+  - ✅ 已验证：`spawn + node` 机制本身可行（node 可解析即可，A/C 双场景 PASS）；当前开发环境下可行（A）。
+  - ⚠️ **未验证 / 已知风险**：当前 `electron-builder.yml` **未内嵌 node 二进制**（level ② `dist/node-bin/node` 不存在，`bundledNodeExists=false`）。即**打包后典型用户机若没有 node 且未在 PATH，P7b 运行时 spawn 会失败**（场景 B 已实测 ENOENT 证明该路径会断）。
+  - ⏳ **未决决策（非本次 / 阶段 A 前范围）**：是否随包内嵌 node 二进制（level ②，需在 `electron-builder.yml` 投递 `dist/node-bin/node` 并处理 asar）以实现 PATH 无关；或改要求用户机预装 node。该决策留给 P7b 后续，不在「阶段 A 打包冒烟」前解决。
+
+### 4.3 修坑 2：`package.json.main`（已落地）
 - `main: "dist/core/RuntimeCore.js"` → `main: "dist/gui/main.js"`。本地 `npm run electron` 不受影响（脚本显式指路径）。
 
 ### 4.4 打包冒烟验证（本地即可，无需真机登录态）

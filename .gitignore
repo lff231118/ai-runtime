@@ -2,6 +2,8 @@
 node_modules/
 dist/
 build/
+# Electron 打包产物（electron-builder 输出，含整包，不可提交）
+release/
 
 # 登录态与会话数据（绝对不可提交）
 data/sessions/

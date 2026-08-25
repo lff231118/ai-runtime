@@ -16,7 +16,8 @@ Browser Runtime：把任意在 Chromium 里能跑的 AI Web 变成可被外部�
 | P4 CLI 入口 | ✅ 可用 | `airuntime run --provider <name> --prompt "..." [--headed] [--debug]` |
 | P5 GUI 面板 | ✅ 完成 | Step 1-5 全完成（Electron 最小闭环 / 在线状态 / 启停+操作日志 / 登录管理 / 设置面板）；设置面板 `f2f0490`（/api/settings GET/PUT/restart + captureMode/debug 热生效 + proxy 诚实要求重启） |
 | P6 常驻服务 | ✅ 完成 | HTTP 薄包装契约全实现（health/providers/control/settings/login/run + status/logs SSE）✅ + GUI spawn Core 子进程 `src/gui/main.ts` ✅ + `airuntime serve` 独立口子 ✅ + CLI run 复用常驻（连不上降级冷启动）✅(fb4031e 真机验证) + 登录后常驻生命周期回写 ✅(fde6bff，修 §6 不一致) |
-| P7 GUI 验收 + 打包收口 | 🔧 进行中 | **P7a 验收已通过**：GUI 运行时关键事件自动落盘 `data/debug/gui-events.log`（gitignored），`src/debug/verify-p7-gui-log.ts` 读日志断言 G1/G3/G6/G9 齐全、SSE 重连错误 0；G9b 经代码（`applySettings` 仅代理值变才 `requiresRestart:true`）+ 日志双重确认是正确语义，非 bug。**P7b 打包代码已落地**：坑1 `main.ts` spawn 改独立 node 跑 `dist/cli/index.js`（`resolveNodeBin` 分级解析 + 真实验证 harness `verify-p7b-spawn-node.ts` 跑通）+ `asar:false`；坑2 `package.json.main` 改指 `dist/gui/main.js`；引入 `electron-builder.yml` + `pack`/`dist` 脚本。真机启 `.exe` 冒烟（G1/G2/G3/G7/G10）仍待 headed 验证（坑3，CI 不替） |
+| P7a GUI 验收闭环 | ✅ 完成 | GUI 运行时关键事件自动落盘 `data/debug/gui-events.log`（gitignored）；`src/debug/verify-p7-gui-log.ts` 读日志断言 G1/G3/G6/G9 齐全 + SSE 重连错误 0；G9b 经代码（`applySettings` 仅代理值变才 `requiresRestart:true`）+ 日志双重确认是正确语义，非 bug（c734289 落盘机制 + ee89e0c G9b 条件断言修正）；**真机 headed 验收 8/8 全绿、0 错误级** |
+| P7b 打包收口 | ✅ 完成 | 坑1 `main.ts` spawn 改独立 node 跑 `dist/cli/index.js`（`resolveNodeBin` 分级解析 + 真实验证 harness `verify-p7b-spawn-node.ts` / `verify-p7b-node-resolution.ts` 跑通）+ `asar:false`；坑2 `package.json.main` 改指 `dist/gui/main.js`；引入 `electron-builder.yml` + `pack`/`dist` 脚本；`windowsHide` 消除附带黑色终端窗口 + `core-stdio.log` 落盘便于排错（`f1b9a15`）；真机复验终端不弹 + `gui-events.log`/`core-stdio.log` 断言全绿 |
 
 > 关键架构/修复决策与已知局限见 [`docs/decisions-log.md`](docs/decisions-log.md)。
 

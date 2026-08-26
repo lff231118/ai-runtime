@@ -8,10 +8,17 @@ const SHADOW_NET_TIMEOUT_MS = 15_000;
 
 /** 信号 C 早期降级探测窗：网络监听在该窗内完全没匹配到候选响应（如 chatgpt 协议 pathname 失配），立即降级回 A/B，避免空等整窗卡死。 */
 const SIGNAL_C_PROBE_MS = 10_000;
-/** 信号 C 完成等待上限（与 waitForResponse 整体 timeout 取小）。 */
-const SIGNAL_C_MAX_MS = 120_000;
 /** 信号 C 命中后，等 DOM 把最后若干 chunk 渲染收尾，避免 copyButton .last() 误命中用户气泡。 */
 const SIGNAL_C_SETTLE_MS = 1000;
+/**
+ * waitForResponse 整体硬上限（呼应 end-to-end-runbook.md §2）。
+ * 背景：primary provider（chatgpt/claude/deepseek/qwen）走信号 C（网络权威），当 DOM 容器
+ * 选择器失效时网络通道会兜底补全——慢速 provider（qwen 实测 ~100s）合法耗时远超旧的 90s 约定。
+ * 故取 120s 作为整体硬上限：① 给 qwen 这类慢速 provider 留余量；② 让调用方（Hermes/OpenClaw）
+ * 能据此设定确定性的客户端超时（≥120s），避免「服务器即将成功却先被自己 90s 超时掐断」的假阴性。
+ * 计算方式：从 start 起算的剩余预算 = max(0, HARD_CAP - elapsed)，确保整体 wall-clock ≤ 120s。
+ */
+const WAIT_RESPONSE_HARD_CAP_MS = 120_000;
 
 /**
  * 主流 Web Chat Provider 的通用实现基类。
@@ -249,12 +256,15 @@ export abstract class BaseWebChatAdapter implements ProviderAdapter {
     // 旧逻辑：DOM 容器门禁是硬前置，60s 未出现即 throw → primary（网络权威）provider 却因过时选择器直接废。
     // 新逻辑：DOM 门禁与网络监听**并行**；网络命中即放行（绕过 DOM 门禁），DOM 失败也不立即抛，
     //   而是复用 netPromise 已占的「剩余 timeout 预算」补判；两者都失败才 throw。
-    // 超时预算（回应 Claude Q1，对应 runbook §2「信号 B 兜底最长 90s」）：
-    //   - DOM 门禁上限 containerGateMs = min(timeout, 60_000)，不变；
-    //   - 信号 C 探测窗 SIGNAL_C_PROBE_MS=10s（命中后等完整正文，上限 = 剩余 timeout 预算）；
-    //   - 信号 B 内部硬超时 min(timeout, 90_000) 不变；
-    //   - 最坏 wall-clock 仍被 timeout（默认 180s）信封约束——netPromise 等待上限即 timeout 剩余预算，
-    //     不引入任何超出既有信封的新等待；DOM 失败不再立即 throw，而是公平给网络一次机会。
+    // 超时预算（回应 Claude Q1，对应 runbook §2「90s 兜底」已收敛为显式 120s 硬上限）：
+    //   - DOM 门禁上限 containerGateMs = min(timeout, 60_000)，不变；且为「并行门禁」之一，不叠加。
+    //   - 信号 C 探测窗 SIGNAL_C_PROBE_MS=10s（命中后等完整正文，上限 = 剩余 HARD_CAP 预算）；
+    //   - 信号 B 内部硬超时 min(timeout, 90_000) 不变（仅 shadow 无信号 C 的 provider 走此路径）；
+    //   - **整体硬上限 WAIT_RESPONSE_HARD_CAP_MS = 120_000**：remaining 从 start 起算
+    //     = max(0, min(timeout, 120s) - elapsed)，保证整体 wall-clock ≤ 120s（不依赖 loose 的 180s timeout）。
+    //     翠花实测 qwen（选择器失效→网络兜底补全）合法耗时 ~98.5s，120s 留足余量；调用方客户端超时须 ≥120s。
+    //   - DOM 门禁与信号 C 并行（Promise.race），DOM 失败不立即 throw，而是公平给网络一次机会；
+    //     网络亦失败时两者皆败才抛区分性错误。
     if (hasContainer && netActive) {
       const containerGateMs = Math.min(timeout, 60_000);
       // DOM 门禁：超时 resolve(false)（不 throw，避免挂起的 waitForSelector 泄漏为 unhandled rejection）
@@ -266,7 +276,7 @@ export abstract class BaseWebChatAdapter implements ProviderAdapter {
       const netPromise = (async (): Promise<boolean> => {
         const matched = await this.netListener!.waitMatched(SIGNAL_C_PROBE_MS);
         if (!matched) return false;
-        const remaining = Math.min(SIGNAL_C_MAX_MS, Math.max(0, timeout - (Date.now() - start)));
+        const remaining = Math.max(0, Math.min(timeout, WAIT_RESPONSE_HARD_CAP_MS) - (Date.now() - start));
         const netText = await this.netListener!.waitCompleteText(remaining);
         if (!netText) return false;
         await page.waitForTimeout(SIGNAL_C_SETTLE_MS); // 等 DOM 渲染收尾，避免 .last() 命中用户气泡

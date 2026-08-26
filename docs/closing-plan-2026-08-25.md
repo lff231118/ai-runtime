@@ -286,3 +286,20 @@
 ```
 
 > 注：本方案文档 `docs/closing-plan-2026-08-25.md` 随首提交一并入库，作为收尾决策记录。
+
+### 9.5 超时预算复核（翠花六连测后 Claude 复判，2026-08-26）
+
+**触发**：翠花 §9.4 复测 d 项 qwen 定向 **98.5s** 返回完整 1689 字，自愈成功；但 Claude 指出 98.5s 已突破 runbook §2 的「90s 兜底」约定，担心「DOM 60s + 网络补充等待」顺序叠加，要求贴真实 diff 核对超时预算、并同步文档。
+
+**实证结论（贴 `git show a1b40de` 真实代码核对）**：
+1. **并行非顺序**：DOM 门禁（`waitForSelector` 60s）与信号 C（`netPromise`）是 `Promise.race` 并行竞争，60s DOM 门禁被**重叠**（不叠加）。98.5s = **网络补全时间本身**（qwen 慢速生成 1689 字），并非「60s + 38.5s 顺序叠加」。Claude 的叠加假设不成立。
+2. **已有硬上限但边界不紧**：`SIGNAL_C_MAX_MS=120_000` 约束网络补全等待；但 `remaining = min(120s, timeout-elapsed)` 在「探测窗末（~10s）才命中」的 pathological 情形下最坏 ≈**130s**，且 runbook 仍写 90s（stale，会造成调用方按 90s 设客户端超时 → 假阴性）。
+
+**整改（本次新增，对应 commit 待提交）**：
+- **代码**：新增 `WAIT_RESPONSE_HARD_CAP_MS = 120_000`，`remaining` 改为从 `start` 起算 `max(0, min(timeout, 120s) - elapsed)`，保证 `waitForResponse` 整体 wall-clock **≤ 120s**（消除 ≈130s 边界）；qwen 实测 98.5s < 120s，留足余量，不回归。
+- **文档同步**（Claude 明确要求）：
+  - `end-to-end-runbook.md` §2（line 73）：旧「整体 90s」收敛为 **primary=120s / shadow(gemini)=90s**，并注明 qwen ~98.5s 合法、调用方客户端超时须 ≥120s；
+  - `end-to-end-runbook.md` troubleshooting（line 100）：「卡住到 90s」标注仅适用于 shadow/信号 B 路径；
+  - `agent-integration-guide.md`：补「服务端 `/run` 等待硬上限 120s（primary）」说明 + qwen ~100s 合法；**可见窗口**一节标注 `offscreen` 默认翻转的**行为变更**（回应 Q5）。
+
+**判定**：Claude 两个要求（显式硬上限 + 文档同步）均已满足；P0 全部关闭、可收官的结论成立。剩 P1-1/P1-2/P2-1 不阻塞，顺手做。

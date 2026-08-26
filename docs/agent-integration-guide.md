@@ -151,7 +151,8 @@ node "<AI Runtime 安装目录>/resources/app/dist/cli/index.js" run \
 - **`gemini` 不稳定**：Google 风控可能触发 429，不建议作为主力节点（见项目 `docs/decisions-log.md` §1）。其余 4 个稳定可用。
 - **WSL / OpenClaw 网络**：WSL2 的 `127.0.0.1` 默认与 Windows 主机网络隔离，直接访问 `127.0.0.1:8787` 可能连不上。解决：用 Windows 主机 IP（WSL 内通常取 `cat /etc/resolv.conf` 的 nameserver 地址）代替 `127.0.0.1`；或确认 Win11 的 WSL `localhostForwarding` 已开启。Windows 本机的 Hermes 直接用 `127.0.0.1` 即可。
 - **首次 / 冷启动较慢**：浏览器从零开 + 页面加载 + 模型思考，单次可能 30s~数分钟；常驻复用后通常快很多。调用方 `timeout` 设大一些（≥ 600s）。
-- **可见窗口**：浏览器是 headed（可见）的，运行时桌面上会有一个 Chromium 窗口；若想隐藏，可在 `control/start` 时传 `{"offscreen": true}`。
+- **服务端 `/run` 等待硬上限 120s（primary provider）**：chatgpt/claude/deepseek/qwen 走信号 C（网络权威），`waitForResponse` 整体硬上限 **120s**（`WAIT_RESPONSE_HARD_CAP_MS`）。当某 provider 的 DOM 容器选择器失效时，网络通道会兜底补全慢速回复——**qwen 实测 ~98.5s 属合法耗时，不是卡死**。所以调用方客户端超时**绝不能设 90s**（那是 shadow/gemini 的旧约定），须 ≥120s（本指南示例用 600s，已留足余量）。shadow provider（gemini）仍走信号 B，最长 90s。
+- **可见窗口（行为变更，2026-08-26）**：浏览器是 headed（可见）的。自本版起 `control/start` **默认静默**（`offscreen` 默认 `true`）——后台 Agent 调用开箱即无窗口弹出。若调试需看浏览器，显式传 `{"offscreen": false}` 才显示。这是一次**行为变更**（旧版默认可见），外部消费者需注意：沿用旧空 body 调用现在会得到静默行为。
 - **排错日志**：Core 输出落在 `core-stdio.log`。**注意路径**：开发运行时是仓库根 `data/debug/core-stdio.log`；用打包后的 `AI Runtime.exe` 跑时，实际在 `release/win-unpacked/resources/app/data/debug/core-stdio.log`（即 `resources/app/` 之下，文档之前少写了一层 `resources/app`）。GUI 事件在同级 `gui-events.log`。调用异常时先看这两个文件。
 
 ## 8. 错误处理速查

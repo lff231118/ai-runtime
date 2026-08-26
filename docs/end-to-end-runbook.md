@@ -70,7 +70,10 @@ npx tsx src/cli/index.ts run --provider qwen --prompt "用一句话介绍北京"
 
 1. 终端打印的 `===== MARKDOWN =====` 之后是否为**真实回复**（不是空、不是你自己的提问、不是乱码）
 2. 有无报错（贴终端报错文本）
-3. 整体耗时是否合理（正常应 < 60s；信号 B 兜底最长 90s 超时）
+3. 整体耗时是否合理（正常应 < 60s）：
+   - **primary provider**（chatgpt/claude/deepseek/qwen，走信号 C 网络权威）：`waitForResponse` 整体硬上限 **120s**（`BaseWebChatAdapter.WAIT_RESPONSE_HARD_CAP_MS`）。当 DOM 容器选择器失效时网络通道会兜底补全慢速 provider——**qwen 实测 ~98.5s 属合法耗时**，调用方客户端超时须设 ≥120s，不要用旧的 90s。
+   - **shadow provider**（gemini，仅信号 B 兜底）：最长 **90s** 超时（信号 B 内部硬超时 `min(timeout, 90_000)`）。
+   - 注：旧的「整体 90s」约定仅适用于 shadow/信号 B 路径；primary 路径自 P0-2 起上限已上调为 120s（2026-08-26 收敛，对应 commit 见 closing-plan）。
 
 ---
 
@@ -94,7 +97,7 @@ npx tsx src/cli/index.ts run --provider qwen --prompt "用一句话介绍北京"
 | -------------- | -------------------------------- | ---------------------------------------- |
 | 输出为空 / 取到自己提问  | 容器或复制按钮选择器在真实页面失效                | 贴终端输出 + 该站点 DevTools 里回复区/复制按钮的 selector |
 | 提前返回（回复明显没写完）  | 信号 B 阈值（tol）过松 / 命中了旧消息容器        | 贴终端耗时；说明「几秒就返回了」                         |
-| 卡住到 90s 超时     | 信号 B 没监测到 DOM 变化（容器选择器不对 / 多轮取错） | 贴终端输出                                    |
+| 卡住到 90s 超时（仅 shadow/信号 B 路径） | 信号 B 没监测到 DOM 变化（容器选择器不对 / 多轮取错） | 贴终端输出；primary provider 的超时上限是 120s（见 §2.3），非 90s |
 | 粘贴没进去（qwen 高危） | `inputSelector` 不是真输入框           | 在 DevTools 复制真实输入框 selector 发我           |
 | 登录态失效          | storageState 过期 / 多账号冲突          | 重跑 `login` 命令                            |
 

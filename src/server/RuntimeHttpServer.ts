@@ -99,8 +99,11 @@ export class RuntimeHttpServer {
         // test-dual-track.ts:357 即 {headless:false, stealth:true}。本地桌面 runtime 可接受常驻可见窗口。
         // Step 3：offscreen 由 GUI 经 body 传入（真实 headed 但屏幕外，见 docs/p5-step3-plan.md）。
         // 单实例守卫：浏览器已在跑则不重复 launch（避免泄漏旧实例、保持单 browser 实例契约）。
+        // 行为变更（2026-08-25，P0-3）：Agent 后台调用场景默认静默——空 body 即 offscreen=true；
+        //   仅显式传 {"offscreen": false} 才可见（调试用）。旧版默认可见（offscreen=false）。
+        //   GUI 始终显式传值（renderer.ts:300），不受此默认值影响。
         const body = await this.readJson(req);
-        const offscreen = body.offscreen === true;
+        const offscreen = body.offscreen !== false;
         const wasRunning = this.core.isBrowserRunning;
         if (!wasRunning) {
           await this.core.start({ headless: false, offscreen });

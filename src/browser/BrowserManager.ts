@@ -24,9 +24,11 @@ export interface BrowserManagerOptions {
   /** 不走代理的域名，逗号分隔。默认放行 localhost 与国内站点 */
   proxyBypass?: string;
   /**
-   * 屏幕外启动（headless 仍为 false）：真实 headed 浏览器，但窗口移到屏幕外
-   * （`--window-position=-32000,-32000`），满足 claude 等反爬需可见浏览器、但不占用户屏幕。
-   * 非真隐藏（任务栏/虚拟桌面仍可见），详见 docs/p5-step3-plan.md §8。
+   * 屏幕外启动（headless 仍为 false）：真实 headed 浏览器，但每个 context 的原生窗口都移到屏幕外
+   * （launch 的 `--window-position=-32000,-32000` 覆盖初始窗口；newContext 包裹 newPage 用 CDP
+   * `Browser.setWindowBounds` 覆盖后续每个 context 窗口）。
+   * 满足 claude 等反爬需可见浏览器、但不占用户屏幕。
+   * 注意：仍为 headed（非 headless），任务栏/虚拟桌面仍可见条目，详见 docs/p5-step3-plan.md §8。
    */
   offscreen?: boolean;
 }
@@ -54,8 +56,11 @@ export function resolveProxy(explicit?: string): string | undefined {
 /** 统一 Chromium 实例管理（Browser Manager 层） */
 export class BrowserManager {
   private browser: Browser | undefined;
+  /** offscreen 标志：launch 时记录，供 newContext 包裹 newPage 隐藏各 context 窗口 */
+  private offscreen = false;
 
   async launch(opts: BrowserManagerOptions = {}): Promise<Browser> {
+    this.offscreen = opts.offscreen === true;
     const proxyServer = resolveProxy(opts.proxy);
     const args: string[] = [];
     if (opts.stealth) args.push('--disable-blink-features=AutomationControlled');
@@ -102,7 +107,44 @@ export class BrowserManager {
     await ctx.addInitScript({
       content: 'window.__name = window.__name || function(fn){ return fn; };',
     });
+    // offscreen：Windows 上每个 context 是独立原生窗口，launch 的 --window-position 只对初始窗口生效。
+    // 故在此拦截 ctx.newPage：页面创建后立即用 CDP 把该 context 的原生窗口移出屏幕（真正静默）。
+    // 仅 offscreen 开启时包裹；login 等独立 BrowserManager（offscreen=false）不受影响，手动登录窗口保持可见。
+    if (this.offscreen) {
+      const ctxAny = ctx as unknown as { newPage: (...a: unknown[]) => Promise<import('playwright').Page> };
+      const origNewPage = ctxAny.newPage.bind(ctx);
+      ctxAny.newPage = async (...args: unknown[]) => {
+        const page = await origNewPage(...args);
+        void this.hideWindow(ctx).catch(() => {}); // 异步尽力隐藏，失败静默不阻断执行/探测
+        return page;
+      };
+    }
     return ctx;
+  }
+
+  /**
+   * offscreen 隐藏：用 CDP 把某 context 的原生窗口移到屏幕外（-32000,-32000）。
+   * 仅在该 context 已有页面（窗口已创建）后调用才有效。
+   * 重试（Claude Q4）：newPage 刚建好时窗口句柄可能还未就绪（竞态），`getWindowForTarget` 偶发失败，
+   * 短暂退避后重试通常一次即过；全部失败才静默放弃（不影响执行/探测）。
+   */
+  private async hideWindow(ctx: BrowserContext): Promise<void> {
+    for (let attempt = 0; attempt < 3; attempt++) {
+      try {
+        const page = ctx.pages()[0];
+        if (!page) return; // 还没有页面，等下一次 newPage 触发
+        const client = await ctx.newCDPSession(page);
+        const { windowId } = (await client.send('Browser.getWindowForTarget')) as { windowId: number };
+        await client.send('Browser.setWindowBounds', {
+          windowId,
+          bounds: { left: -32000, top: -32000, width: 1280, height: 900 },
+        });
+        return; // 成功
+      } catch {
+        if (attempt < 2) await new Promise((r) => setTimeout(r, 120)); // 短暂退避后重试
+        // 最后一次仍失败 → 静默放弃
+      }
+    }
   }
 
   async close(): Promise<void> {

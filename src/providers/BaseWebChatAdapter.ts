@@ -241,11 +241,67 @@ export abstract class BaseWebChatAdapter implements ProviderAdapter {
     const timeout = opts.timeoutMs ?? 180_000;
     const signalA = opts.signalASelector ?? this.config.stopButtonSelector;
     const tol = opts.signalBToleranceMs ?? 1800;
+    const hasContainer = !!this.config.responseContainerSelector;
+    const netActive = opts.useSignalC === true && !!this.netListener;
+    const start = Date.now();
 
-    // 前置：等回复容器真正出现（回复开始渲染）。
-    // 没有这一步时，容器始终不存在会让信号 B 空转到超时，再把锅甩给下游 extractor 报
-    // 一个语焉不详的 TimeoutError；这里失败即抛出可读错误。
-    if (this.config.responseContainerSelector) {
+    // ===== P0-2：DOM 门禁与信号 C 并行竞争，防「过时选择器单点废 provider」=====
+    // 旧逻辑：DOM 容器门禁是硬前置，60s 未出现即 throw → primary（网络权威）provider 却因过时选择器直接废。
+    // 新逻辑：DOM 门禁与网络监听**并行**；网络命中即放行（绕过 DOM 门禁），DOM 失败也不立即抛，
+    //   而是复用 netPromise 已占的「剩余 timeout 预算」补判；两者都失败才 throw。
+    // 超时预算（回应 Claude Q1，对应 runbook §2「信号 B 兜底最长 90s」）：
+    //   - DOM 门禁上限 containerGateMs = min(timeout, 60_000)，不变；
+    //   - 信号 C 探测窗 SIGNAL_C_PROBE_MS=10s（命中后等完整正文，上限 = 剩余 timeout 预算）；
+    //   - 信号 B 内部硬超时 min(timeout, 90_000) 不变；
+    //   - 最坏 wall-clock 仍被 timeout（默认 180s）信封约束——netPromise 等待上限即 timeout 剩余预算，
+    //     不引入任何超出既有信封的新等待；DOM 失败不再立即 throw，而是公平给网络一次机会。
+    if (hasContainer && netActive) {
+      const containerGateMs = Math.min(timeout, 60_000);
+      // DOM 门禁：超时 resolve(false)（不 throw，避免挂起的 waitForSelector 泄漏为 unhandled rejection）
+      const domPromise = page
+        .waitForSelector(this.config.responseContainerSelector!, { timeout: containerGateMs })
+        .then(() => true)
+        .catch(() => false);
+      // 信号 C：探测窗命中 → 等完整正文（上限 = 剩余 timeout 预算）→ 返回 true；否则 false（.catch 保证绝不 reject）
+      const netPromise = (async (): Promise<boolean> => {
+        const matched = await this.netListener!.waitMatched(SIGNAL_C_PROBE_MS);
+        if (!matched) return false;
+        const remaining = Math.min(SIGNAL_C_MAX_MS, Math.max(0, timeout - (Date.now() - start)));
+        const netText = await this.netListener!.waitCompleteText(remaining);
+        if (!netText) return false;
+        await page.waitForTimeout(SIGNAL_C_SETTLE_MS); // 等 DOM 渲染收尾，避免 .last() 命中用户气泡
+        return true;
+      })().catch(() => false);
+
+      // 先并行等两者之一（谁先出结果用谁）：网络早命中 → 立即放行（保留旧快路径延迟）；
+      // 否则补等另一方结果，复用已计算（或仍在等待）的网络结论，不二次调用监听。
+      const first = await Promise.race([
+        domPromise.then((v) => ({ t: 'dom' as const, v })),
+        netPromise.then((v) => ({ t: 'net' as const, v })),
+      ]);
+      if (first.t === 'net' && first.v) {
+        this.dbg('信号 C 早命中：网络流结束且拿到正文，采信为完成信号，跳过 DOM 门禁与信号 A/B');
+        return;
+      }
+      const domOk = first.t === 'dom' ? first.v : await domPromise;
+      const netHit = await netPromise;
+      if (netHit) {
+        this.dbg('信号 C 命中（DOM 门禁超时或晚于网络）：网络通道成功，采信为完成信号，跳过信号 A/B');
+        return;
+      }
+      if (domOk) {
+        this.dbg('DOM 门禁通过但信号 C 未命中 → 走信号 A/B（网络在 captureAnswer 兜底）');
+        // 继续到下方信号 A/B
+      } else {
+        // 区分两类失败，便于调用方排查（翠花/Claude 建议）：DOM 未出现 + 网络也未命中
+        throw new Error(
+          `waitForResponse: 回复容器（${this.config.responseContainerSelector}）${Math.round(containerGateMs / 1000)}s 内未出现，` +
+            `且网络监听也未匹配到响应。可能是该 Provider 的容器选择器已随页面改版失效，` +
+            `或协议（QWEN_PROTOCOL 等）一并失效，需重新采集。`,
+        );
+      }
+    } else if (hasContainer) {
+      // 无网络监听（shadow/off）：保持旧硬门禁行为，不引入回归
       const containerGateMs = Math.min(timeout, 60_000);
       try {
         // 容器出现的门限随 timeout 缩放（长 prompt 给到 60s），避免长回复首 token 晚到被误判为「未发出」。
@@ -258,29 +314,7 @@ export abstract class BaseWebChatAdapter implements ProviderAdapter {
         );
       }
     }
-
-    // ===== 信号 C（最高优先级，若启用且网络监听存活）：网络层流关闭 =====
-    // 翠花建议（happy path）：deepseek 网络层正常（FINISHED 标记确认），用网络完成的确定信号
-    // 替代误判的信号 B，修复「思考阶段 DOM 静默 >1.8s 误判完成 → 复制按钮 .last() 命中用户气泡
-    // → prompt 当成 answer」的 bug。
-    // 降级机制（用户坚持必须验证的点）：若网络层 miss（没匹配到流端点）或解析失效（空文本），
-    // 短窗探测后优雅降级回信号 A/B，绝不空等整窗卡死到 120s。
-    if (opts.useSignalC && this.netListener) {
-      const start = Date.now();
-      const matched = await this.netListener.waitMatched(SIGNAL_C_PROBE_MS);
-      if (!matched) {
-        this.dbg('信号 C：网络层在探测窗内未匹配到响应 → 降级回信号 A/B');
-      } else {
-        const remaining = Math.min(SIGNAL_C_MAX_MS, timeout - (Date.now() - start));
-        const netText = await this.netListener.waitCompleteText(Math.max(0, remaining));
-        if (netText) {
-          this.dbg(`信号 C 命中：网络流结束且拿到 ${netText.length} 字正文，采信为完成信号，跳过信号 A/B`);
-          await page.waitForTimeout(SIGNAL_C_SETTLE_MS); // 等 DOM 渲染收尾，避免 .last() 命中用户气泡
-          return;
-        }
-        this.dbg('信号 C：流未结束或网络文本为空（解析失效）→ 降级回信号 A/B');
-      }
-    }
+    // 注：netActive 但 !hasContainer（如 gemini 无容器选择器）→ 无需门禁，直接走信号 A/B + 网络提取。
 
     // ===== 信号 A（主）：停止生成按钮消失 / 发送按钮恢复可点 =====
     if (signalA) {
@@ -302,7 +336,7 @@ export abstract class BaseWebChatAdapter implements ProviderAdapter {
     // 仅监听 characterData / childList（文本节点变化），过滤代码高亮、公式渲染等假变更。
     // 未配置容器选择器（如 Gemini 难以自动定位）时跳过，仅依赖信号 A。
     // 监控「最后一个」匹配容器（多轮对话时即正在生成的回复），避免误判旧消息已完成。
-    if (this.config.responseContainerSelector) {
+    if (hasContainer) {
       await page
         .waitForFunction(
           ({ sel, tol }) =>
@@ -322,21 +356,20 @@ export abstract class BaseWebChatAdapter implements ProviderAdapter {
                   resolve(true);
                 }
               }, 200);
-              // 内部硬超时，防止 Promise 永不 resolve；随 timeout 缩放，避免长回复仍在流式输出时被提前放行
+              // 内部硬超时：防止 Promise 永不 resolve；随 timeout 缩放，但封顶 90s（runbook §2 约定），不变
               setTimeout(() => {
                 clearInterval(timer);
                 obs.disconnect();
                 resolve(true);
               }, Math.min(timeout, 90_000));
             }),
-          { sel: this.config.responseContainerSelector, tol },
+          { sel: this.config.responseContainerSelector!, tol },
           { timeout: timeout + 5000, polling: 300 },
         )
         .catch(() => {
           /* 超时兜底：放行 */
         });
     }
-
   }
 
   async extractResponse(page: Page): Promise<string> {

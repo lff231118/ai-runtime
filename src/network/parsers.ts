@@ -46,7 +46,7 @@ function passesGuard(chunk: any, cfg: ProtocolConfig): boolean {
   return g.phaseAccept ? g.phaseAccept.includes(phase) : true;
 }
 
-function matchesEndMarker(body: string, endMarker?: string | RegExp): boolean {
+export function matchesEndMarker(body: string, endMarker?: string | RegExp): boolean {
   if (!endMarker) return true; // 无显式标记（如 gemini）→ 连接关闭即完成
   return typeof endMarker === 'string' ? body.includes(endMarker) : endMarker.test(body);
 }
@@ -148,7 +148,11 @@ function parseOneShot(cfg: ProtocolConfig, body: string): ParseResult {
 }
 
 /** 按 type 派发 */
-export function parseProtocol(cfg: ProtocolConfig, body: string): ParseResult {
+export function parseProtocol(
+  cfg: ProtocolConfig,
+  body: string,
+  opts?: { skipPostProcess?: boolean },
+): ParseResult {
   if (cfg.encrypted) {
     return { text: '', complete: false, parseError: new Error('encrypted body — 网络方案不可行') };
   }
@@ -162,7 +166,9 @@ export function parseProtocol(cfg: ProtocolConfig, body: string): ParseResult {
     result = parseSSE(cfg, body);
   }
   // 提取后清洗（如 chatgpt 内联注解 token）。单一收口点，对所有 type 统一生效。
-  if (cfg.postProcess && result.text) {
+  // 跨响应累积场景（ResponseListener 累积修复）下，清洗应在「拼接全部响应体之后」统一做一次，
+  // 故提供 skipPostProcess 让累积层自行在收尾时调用一次，避免分批改写破坏跨块 token 完整性。
+  if (cfg.postProcess && result.text && !opts?.skipPostProcess) {
     result.text = cfg.postProcess(result.text);
   }
   return result;

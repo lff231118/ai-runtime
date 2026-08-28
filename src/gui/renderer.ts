@@ -22,6 +22,8 @@ interface SnapshotMessage {
   providers: ProviderStatus[];
   // Step 4 ②：登录状态（替代 /login 原 fire-and-forget 无反馈），驱动按钮显示进度/结果。
   loginStatus?: Record<string, 'idle' | 'in_progress' | 'done' | 'error'>;
+  // 各 provider 捕获模式（只读徽标用，来自 core.getSettings().captureMode；无下拉）。
+  captureMode?: Record<string, { value: string; source: string }>;
 }
 
 const dot = document.getElementById('core-dot') as HTMLSpanElement;
@@ -35,8 +37,10 @@ const startBtn = document.getElementById('start-btn') as HTMLButtonElement;
 const stopBtn = document.getElementById('stop-btn') as HTMLButtonElement;
 const offscreenToggle = document.getElementById('offscreen-toggle') as HTMLInputElement;
 const browserState = document.getElementById('browser-state') as HTMLDivElement;
-// Step 3：操作日志区（GUI 内可见，无需 DevTools；与终端 A 的 server 日志对照可核对操作正确性）
-const opLog = document.getElementById('op-log') as HTMLDivElement;
+// 操作日志：本地 GUI 操作经 logOp 统一汇入「操作日志栏」serverLog（与 Core SSE 日志同一视图，见 #121/#122 + 选项 A）。
+// 操作日志栏：服务日志流（SSE /api/stream/logs）分类 chips + 容器（按 type 过滤 + ts）
+const logChips = document.getElementById('log-chips') as HTMLDivElement;
+const serverLog = document.getElementById('server-log') as HTMLDivElement;
 // Step 5：设置面板元素
 const settingsStatus = document.getElementById('settings-status') as HTMLDivElement;
 const setProxyInput = document.getElementById('set-proxy') as HTMLInputElement;
@@ -79,12 +83,24 @@ function renderCore(payload: CoreStatusPayload): void {
 let es: EventSource | null = null;
 let pending: SnapshotMessage | null = null;
 let rafId = 0;
+// 操作日志栏：服务日志流（独立 SSE，与状态流解耦；按 type 过滤 + ts）
+let logEs: EventSource | null = null;
+let logFilter: string = 'all';
+const LOG_TYPE_LABEL: Record<string, string> = {
+  call: '调用', login: '登录', detail: '细节', error: '错误', system: '系统', local: '本地', other: '其他',
+};
+const LOG_CHIPS: [string, string][] = [
+  ['all', '全部'], ['call', '调用'], ['login', '登录'], ['system', '系统'],
+  ['local', '本地'], ['detail', '细节'], ['error', '错误'], ['other', '其他'],
+];
 // Step 3：状态机驱动「启/停」按钮（快照的 browserRunning 是权威来源）
 let browserRunning = false;
 let busy: 'starting' | 'stopping' | null = null;
 let currentPort: number | null = null;
 // Step 4 ②：最新登录状态（来自 SSE 快照），驱动每 provider 按钮态。
 let loginStatusMap: Record<string, string> = {};
+// 最新捕获模式（来自 SSE 快照），驱动每 provider 只读徽标（无下拉）。
+let captureModeMap: Record<string, { value: string; source: string }> = {};
 
 // 背压控制：高频全量快照合并到一帧渲染，避免 layout thrash（单消费端流量低，本期足够）。
 function scheduleRender(snapshot: SnapshotMessage): void {
@@ -135,7 +151,19 @@ function renderProviders(snapshot: SnapshotMessage): void {
     confirmBtn.disabled = ls === 'in_progress';
     confirmBtn.addEventListener('click', () => void confirmProvider(p.name));
 
-    row.append(loginBtn, confirmBtn);
+    // 刷新登录态（轻量探测：调 server /refresh，复用常驻 watcher，不开发新浏览器）
+    const refreshBtn = document.createElement('button');
+    refreshBtn.className = 'btn muted';
+    refreshBtn.textContent = '刷新登录态';
+    refreshBtn.addEventListener('click', () => void refreshProvider(p.name));
+
+    // 只读 captureMode 徽标（来自快照，无下拉；与设置面板的可编辑下拉区分）
+    const cap = captureModeMap[p.name];
+    const capBadge = document.createElement('span');
+    capBadge.className = 'cap-badge';
+    capBadge.textContent = cap ? CAP_MODE_LABELS[cap.value] ?? cap.value : 'shadow';
+
+    row.append(loginBtn, confirmBtn, refreshBtn, capBadge);
     providerList.append(row);
   }
 }
@@ -155,6 +183,7 @@ function openStream(port: number): void {
           renderControls(); // Step 3：快照即权威来源，按钮状态机跟随（含「别的客户端启/停」场景）
         }
         if (msg.loginStatus) loginStatusMap = msg.loginStatus; // Step 4 ②
+        if (msg.captureMode) captureModeMap = msg.captureMode; // 只读 captureMode 徽标
         scheduleRender(msg);
       }
     } catch {
@@ -177,6 +206,68 @@ function closeStream(): void {
   if (rafId) {
     cancelAnimationFrame(rafId);
     rafId = 0;
+  }
+  closeLogStream();
+}
+
+// 操作日志栏：订阅服务日志 SSE（与状态流独立开连，互不阻塞）。
+function openLogStream(port: number): void {
+  if (logEs) logEs.close();
+  logEs = new EventSource(`http://127.0.0.1:${port}/api/stream/logs`);
+  logEs.onmessage = (ev) => {
+    try {
+      const msg = JSON.parse(ev.data) as { level: string; line: string; type: string; ts: number };
+      appendServerLog(msg);
+    } catch {
+      /* 忽略坏帧 */
+    }
+  };
+  // 原生 EventSource 自动重连；此处仅静默（无 UI 提示，避免与状态流重连提示重复）。
+  logEs.onerror = () => {};
+}
+
+function closeLogStream(): void {
+  if (logEs) {
+    logEs.close();
+    logEs = null;
+  }
+}
+
+/** 追加一条服务日志（带 ts + 分类 chip；按当前 logFilter 决定是否可见） */
+function appendServerLog(msg: { level: string; line: string; type: string; ts: number }): void {
+  const line = document.createElement('div');
+  line.dataset.type = msg.type;
+  if (logFilter !== 'all' && msg.type !== logFilter) line.style.display = 'none';
+  const ts = document.createElement('span');
+  ts.className = 'log-ts';
+  ts.textContent = new Date(msg.ts).toLocaleTimeString();
+  const chip = document.createElement('span');
+  chip.className = `log-chip ${msg.type}`;
+  chip.textContent = LOG_TYPE_LABEL[msg.type] ?? msg.type;
+  const txt = document.createElement('span');
+  txt.className = 'log-line';
+  txt.textContent = msg.line;
+  line.append(ts, chip, txt);
+  serverLog.append(line);
+  serverLog.scrollTop = serverLog.scrollHeight;
+}
+
+/** 渲染分类 chips（点击切换 logFilter，并重排已有行的可见性） */
+function renderLogChips(): void {
+  logChips.replaceChildren();
+  for (const [key, label] of LOG_CHIPS) {
+    const b = document.createElement('button');
+    b.className = 'log-chip-btn' + (logFilter === key ? ' active' : '');
+    b.textContent = label;
+    b.addEventListener('click', () => {
+      logFilter = key;
+      renderLogChips();
+      for (const child of Array.from(serverLog.children) as HTMLElement[]) {
+        const t = child.dataset.type;
+        child.style.display = logFilter === 'all' || t === logFilter ? '' : 'none';
+      }
+    });
+    logChips.append(b);
   }
 }
 
@@ -212,12 +303,10 @@ function renderControls(): void {
   }
 }
 
-// 操作日志：GUI 内追加一行（带时间戳），无需打开 DevTools 即可核对操作与返回。
+// 操作日志：本地 GUI 操作统一汇入「操作日志栏」serverLog（type:'local'，与 Core SSE 日志同视图、可按 chips 过滤）。
+// 不塞进 system/other，避免与 Core 自身系统日志混淆；时间戳用客户端点击当下 Date.now()，无需等 SSE 往返。
 function logOp(msg: string): void {
-  const line = document.createElement('div');
-  line.textContent = `[${new Date().toLocaleTimeString()}] ${msg}`;
-  opLog.append(line);
-  opLog.scrollTop = opLog.scrollHeight;
+  appendServerLog({ level: 'log', line: msg, type: 'local', ts: Date.now() });
   // P7：所有 GUI 操作日志自动落盘（覆盖启停/登录/设置保存/重启等验收项），供 workbuddy 直接读取。
   try { api.logGuiEvent({ kind: 'op', msg }); } catch { /* 忽略 */ }
 }
@@ -290,6 +379,18 @@ async function confirmProvider(name: string): Promise<void> {
     logOp(`✓ ${name} 登录态已保存（校验通过）`);
   } else {
     logOp(`✗ ${name} 保存未执行：${j?.reason ?? 'HTTP ' + r.status}`);
+  }
+}
+
+// 在线状态栏「刷新登录态」：轻量探测（server /refresh → watcher.checkOnce），不开发新浏览器。
+async function refreshProvider(name: string): Promise<void> {
+  logOp(`→ 刷新登录态 ${name}（轻量探测）`);
+  const r = await postJson(`/api/providers/${name}/refresh`);
+  const j = r.json as { ok?: boolean; status?: string; code?: string; message?: string } | null;
+  if (r.status === 200 && j?.ok) {
+    logOp(`✓ ${name} 登录态探测：${j.status}`);
+  } else {
+    logOp(`✗ ${name} 刷新失败：${j?.code ?? 'HTTP ' + r.status}${j?.message ? ' · ' + j.message : ''}`);
   }
 }
 
@@ -497,6 +598,8 @@ function onCoreStatus(payload: CoreStatusPayload): void {
     currentPort = payload.port; // Step 3：control 端点所需 port
     api.logGuiEvent({ kind: 'core', event: 'connected', reused: payload.reused ?? false, port: payload.port });
     openStream(payload.port);
+    openLogStream(payload.port); // 操作日志栏：服务日志流
+    renderLogChips();
     void loadSettings(); // Step 5：连通后填充设置面板
   } else {
     currentPort = null;

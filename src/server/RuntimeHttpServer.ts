@@ -2,6 +2,7 @@ import * as http from 'node:http';
 import { RuntimeCore } from '../core/RuntimeCore.js';
 import { SessionWatcher, SessionStatus } from '../session/SessionWatcher.js';
 import type { SettingsPatch } from '../config/settings.js';
+import { deriveLogType } from './logType.js';
 
 export const DEFAULT_PORT = 8787;
 
@@ -154,6 +155,33 @@ export class RuntimeHttpServer {
         return this.json(res, result);
       }
 
+      // 轻量探测：手动刷新某 provider 登录态（调 watcher.checkOnce，不真发 prompt、不开发新浏览器）。
+      // 与「在线状态栏」的「刷新登录态」按钮对应；浏览器未启动则无 watcher 可用，明确报错而非静默。
+      const refreshMatch = path.match(/^\/api\/providers\/(.+)\/refresh$/);
+      if (method === 'POST' && refreshMatch) {
+        const name = decodeURIComponent(refreshMatch[1]);
+        if (!this.core.isBrowserRunning) {
+          return this.json(res, 200, { ok: false, code: 'BROWSER_NOT_STARTED' });
+        }
+        try {
+          const watcher = await this.getOrCreateWatcher(name);
+          if (!watcher) {
+            return this.json(res, 200, { ok: false, code: 'WATCHER_UNAVAILABLE' });
+          }
+          const status = await watcher.checkOnce();
+          this.liveStatus.set(name, status);
+          this.broadcastStatus(); // 探测结果经快照推回 GUI 三态
+          console.log(`[airuntime] 手动刷新 ${name} 登录态探测：${status}`);
+          return this.json(res, { ok: true, status });
+        } catch (e) {
+          return this.json(res, 200, {
+            ok: false,
+            code: 'REFRESH_FAILED',
+            message: String(e).split('\n')[0],
+          });
+        }
+      }
+
       const loginMatch = path.match(/^\/api\/providers\/(.+)\/login$/);
       if (method === 'POST' && loginMatch) {
         const name = decodeURIComponent(loginMatch[1]);
@@ -262,18 +290,8 @@ export class RuntimeHttpServer {
 
     // ① 初始快照：连接建立即推全量三态 + browserRunning（§9 决策项 1），
     //    消费端无需各自 REST 兜底，且单 SSE 即可驱动「启/停」按钮状态机。
-    const snapshot = this.core.providerNames.map((name) => ({
-      name,
-      status: this.aggregateStatus(name),
-    }));
-    res.write(
-      `data: ${JSON.stringify({
-        type: 'snapshot',
-        browserRunning: this.core.isBrowserRunning,
-        providers: snapshot,
-        loginStatus: Object.fromEntries(this.loginStatus),
-      })}\n\n`,
-    );
+    //    captureMode 一并带入（只读徽标用，来自 core.getSettings）。
+    res.write(`data: ${JSON.stringify(this.buildSnapshotPayload())}\n\n`);
 
     // ② Step 3：统一 watcher 重连入口，取代内联循环。浏览器未启动时 ensureWatchers
     //    静默返回（不再刷 watchSession 启动失败.warn）；start 后由 control/start 主动调用恢复。
@@ -307,19 +325,52 @@ export class RuntimeHttpServer {
     }
   }
 
-  /** 向所有 SSE 连接广播当前全量三态快照（初始 / 变化时复用） */
-  private broadcastStatus(): void {
-    const snapshot = this.core.providerNames.map((name) => ({
+  /** 构造全量三态快照（初始 / 广播复用同一份，消除两处构造漂移） */
+  private buildSnapshotPayload(): {
+    type: 'snapshot';
+    browserRunning: boolean;
+    providers: { name: string; status: 'never_logged_in' | 'online' | 'expired' }[];
+    loginStatus: Record<string, string>;
+    captureMode: Record<string, { value: string; source: string }>;
+  } {
+    const providers = this.core.providerNames.map((name) => ({
       name,
       status: this.aggregateStatus(name),
     }));
-    const payload = `data: ${JSON.stringify({
+    return {
       type: 'snapshot',
       browserRunning: this.core.isBrowserRunning,
-      providers: snapshot,
+      providers,
       loginStatus: Object.fromEntries(this.loginStatus),
-    })}\n\n`;
+      captureMode: this.core.getSettings().captureMode,
+    };
+  }
+
+  /** 向所有 SSE 连接广播当前全量三态快照（初始 / 变化时复用） */
+  private broadcastStatus(): void {
+    const payload = `data: ${JSON.stringify(this.buildSnapshotPayload())}\n\n`;
     this.statusClients.forEach((c) => c.write(payload));
+  }
+
+  /**
+   * 取某 provider 的 watcher：已存在直接返回；不存在且浏览器在跑则按需创建（轻量探测前置）。
+   * 创建即接入周期探测（core.watchSession 内部 start），使该 provider 后续自动翻三态。
+   */
+  private async getOrCreateWatcher(name: string): Promise<SessionWatcher | null> {
+    const existing = this.providerWatchers.get(name);
+    if (existing) return existing;
+    if (!this.core.isBrowserRunning) return null;
+    try {
+      const watcher = await this.core.watchSession(name, (status: SessionStatus) => {
+        this.liveStatus.set(name, status);
+        this.broadcastStatus();
+      });
+      this.providerWatchers.set(name, watcher);
+      return watcher;
+    } catch {
+      console.warn(`[airuntime] 刷新前创建 ${name} watcher 失败（疑似 session 文件损坏或探测异常）`);
+      return null;
+    }
   }
 
   /** Step 4 ②：更新某 provider 登录状态并广播（GUI 按钮据此反馈进度/结果） */
@@ -343,9 +394,16 @@ export class RuntimeHttpServer {
     return 'online';
   }
 
-  private broadcastLog(level: string, args: unknown[]): void {
+  private broadcastLog(level: 'log' | 'warn' | 'error', args: unknown[]): void {
     const line = args.map((a) => (typeof a === 'string' ? a : String(a))).join(' ');
-    const payload = `data: ${JSON.stringify({ level, line })}\n\n`;
+    // 结构化推送：除 level/line 外附 type（语义分类，来自 deriveLogType）与 ts（Core 侧时间戳），
+    // 供 GUI 操作日志栏按 type 过滤 + 展示时序，无需客户端重新解析前缀。
+    const payload = `data: ${JSON.stringify({
+      level,
+      line,
+      type: deriveLogType(line, level),
+      ts: Date.now(),
+    })}\n\n`;
     this.logClients.forEach((c) => c.write(payload));
   }
 

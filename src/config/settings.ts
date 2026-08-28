@@ -24,6 +24,13 @@ export interface SettingsData {
   captureMode?: Record<string, CaptureMode>;
   debug?: boolean;
   proxyPending?: boolean;
+  /**
+   * 响应硬上限（毫秒）。仅测试/诊断用，生产绝不设置（回落默认 120000）。
+   * 作为环境变量 AIRUNTIME_HARD_CAP_MS 之外的稳健来源——env 在「双击 exe → Core 子进程」
+   * 的 UAC 提权链上可能不继承（UAC 创建的新令牌不继承父进程 User 级 env），
+   * 而本配置与 exe 同处 app/data/ 文件系统，完全绕开 env 继承链（见 decisions-log §11）。
+   */
+  hardCapMs?: number;
 }
 
 /** PUT /api/settings 的入参 patch（各项可选；传 null 表示清空） */
@@ -69,6 +76,7 @@ export class SettingsStore {
             parsed.captureMode && typeof parsed.captureMode === 'object' ? parsed.captureMode : {},
           debug: typeof parsed.debug === 'boolean' ? parsed.debug : undefined,
           proxyPending: parsed.proxyPending === true,
+          hardCapMs: typeof parsed.hardCapMs === 'number' ? parsed.hardCapMs : undefined,
         };
       } else {
         this.data = {};
@@ -99,6 +107,10 @@ export class SettingsStore {
   }
   get proxyPending(): boolean {
     return this.data.proxyPending === true;
+  }
+  /** 响应硬上限（毫秒）。仅测试/诊断用，生产绝不设置（回落默认 120000）。 */
+  get hardCapMs(): number | undefined {
+    return this.data.hardCapMs;
   }
   captureModeFor(provider: string): CaptureMode | undefined {
     return this.data.captureMode?.[provider];

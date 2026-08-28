@@ -43,6 +43,7 @@ import { BrowserContext, Response } from 'playwright';
 import { ProtocolConfig } from './types.js';
 import { parseProtocol, matchesEndMarker } from './parsers.js';
 import { decodeBodyBuffer } from './encoding.js';
+import { resolveHardCapMs } from '../config/hardCap.js';
 
 /** 单次响应体大小上限（提案 §3：长回复 SSE 累积），超限视为异常中断 */
 const MAX_BODY_BYTES = 10 * 1024 * 1024;
@@ -63,8 +64,14 @@ const SILENT_WINDOW_MS = 5_000;
 /**
  * 整体硬上限（呼应 end-to-end-runbook.md §2 与 BaseWebChatAdapter.WAIT_RESPONSE_HARD_CAP_MS）。
  * 从 attach（beginNetworkCapture）起算：到时无论是否收尾，都返回已累积文本并标记 complete=false。
+ *
+ * 单一解析点 `resolveHardCapMs()`（见 src/config/hardCap.ts）：
+ * 优先级 `env AIRUNTIME_HARD_CAP_MS` > `data/settings.json hardCapMs` > 默认 120000。
+ * 保留 env 作快速覆盖；新增 settings.json 作为更稳健来源（env 在 UAC 提权链上不继承，
+ * 而 settings.json 与 exe 同文件系统，绕开 env 透传不可靠，见 decisions-log §11）。仅测试用，
+ * 生产绝不设置，默认 120000 零影响。
  */
-const RESPONSE_HARD_CAP_MS = 120_000;
+const RESPONSE_HARD_CAP_MS = resolveHardCapMs();
 
 /** 累积捕获结果（替代旧版纯 string，承载「完整/截断」区分信号，呼应 Claude 硬性要求①） */
 export interface CapturedResult {
@@ -88,6 +95,8 @@ export class ResponseListener {
   private sawEndMarker = false;
   private silentTimer: ReturnType<typeof setTimeout> | null = null;
   private hardTimer: ReturnType<typeof setTimeout> | null = null;
+  private readonly constructTime = Date.now();
+  private resolvedBy = 'unset';
 
   private resolveFn!: (r: CapturedResult) => void;
   private rejectFn!: (err: Error) => void;
@@ -104,7 +113,10 @@ export class ResponseListener {
       this.matchedResolveFn = res;
     });
     // 整体硬上限：到时被迫截断兜底（呼应硬性要求②：返回已累积文本，不空返）
-    this.hardTimer = setTimeout(() => this.resolveAccumulated(false), RESPONSE_HARD_CAP_MS);
+    this.hardTimer = setTimeout(() => {
+      this.resolvedBy = 'hardTimer';
+      this.resolveAccumulated(false);
+    }, RESPONSE_HARD_CAP_MS);
   }
 
   /** 挂到 context（在 sendPrompt 之前调用） */
@@ -146,6 +158,7 @@ export class ResponseListener {
         // 协议保证末批携带 endMarker（chatgpt `[DONE]` 等），故正常路径据此即时完成、不依赖静默窗。
         if (this.cfg.endMarker && matchesEndMarker(body, this.cfg.endMarker)) {
           this.sawEndMarker = true;
+          this.resolvedBy = 'endMarker';
           this.resolveAccumulated(true);
           return;
         }
@@ -167,6 +180,7 @@ export class ResponseListener {
       // 静默窗自然到期：若协议有 endMarker 但始终未见到 → 非正常收尾（可能截断）；
       // 无 endMarker 协议（如 gemini cumulative）→ 视为正常收尾。
       const complete = this.sawEndMarker || !this.cfg.endMarker;
+      this.resolvedBy = 'silentWindow';
       this.resolveAccumulated(complete);
     }, SILENT_WINDOW_MS);
   }
@@ -175,6 +189,11 @@ export class ResponseListener {
   private resolveAccumulated(complete: boolean): void {
     if (this.resolved) return;
     this.resolved = true;
+    console.log(
+      `[diag:resolveAccumulated] 触发 by=${this.resolvedBy} complete=${complete} ` +
+        `elapsed=${Date.now() - this.constructTime}ms matched=${this.matchedCount} ` +
+        `(RESPONSE_HARD_CAP_MS=${RESPONSE_HARD_CAP_MS})`,
+    );
     if (this.silentTimer) {
       clearTimeout(this.silentTimer);
       this.silentTimer = null;
@@ -264,11 +283,22 @@ export class ResponseListener {
    * （如 chatgpt 协议 pathname 失配），立即降级回 DOM 信号 A/B，避免空等整窗卡死。
    */
   waitMatched(timeoutMs: number): Promise<boolean> {
-    if (this.matchedCount > 0) return Promise.resolve(true);
+    const t0 = Date.now();
+    if (this.matchedCount > 0) {
+      console.log(`[diag:waitMatched] 立即命中 matchedCount=${this.matchedCount} @${Date.now() - t0}ms`);
+      return Promise.resolve(true);
+    }
     return new Promise<boolean>((resolve) => {
-      const t = setTimeout(() => resolve(false), timeoutMs);
+      const t = setTimeout(() => {
+        console.log(
+          `[diag:waitMatched] 超时未命中 @${timeoutMs}ms matchedCount=${this.matchedCount} ` +
+            `(网络未匹配流端点 → 降级 DOM 路径)`,
+        );
+        resolve(false);
+      }, timeoutMs);
       this.matchedSignal.then(() => {
         clearTimeout(t);
+        console.log(`[diag:waitMatched] 命中 @${Date.now() - t0}ms matchedCount=${this.matchedCount}`);
         resolve(true);
       });
     });

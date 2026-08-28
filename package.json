@@ -16,6 +16,7 @@
     "pack": "node scripts/pack-backup-data.js && electron-builder --dir && node scripts/pack-restore-data.js",
     "dist": "npm run preelectron && electron-builder",
     "verify:p-1": "tsx src/verify/feasibility.ts",
+    "test": "tsx src/server/logType.test.ts",
     "verify:engine": "tsx test/mock-verify.ts",
     "inspect": "tsx src/debug/inspect.ts",
     "probe:login": "tsx src/debug/probe-login.ts"

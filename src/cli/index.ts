@@ -8,6 +8,8 @@ import { ClaudeAdapter } from '../providers/claude.js';
 import { GeminiAdapter } from '../providers/gemini.js';
 import { DeepSeekAdapter } from '../providers/deepseek.js';
 import { QwenAdapter } from '../providers/qwen.js';
+import { QianwenAdapter } from '../providers/qianwen.js';
+import { YuanbaoAdapter } from '../providers/yuanbao.js';
 
 const program = new Command();
 
@@ -23,6 +25,8 @@ function registerProviders(runtime: RuntimeCore): void {
   runtime.register(new GeminiAdapter());
   runtime.register(new DeepSeekAdapter());
   runtime.register(new QwenAdapter());
+  runtime.register(new QianwenAdapter()); // 国内版 www.qianwen.com（与 qwen 国际版并存）
+  runtime.register(new YuanbaoAdapter()); // 腾讯元宝 yuanbao.tencent.com
 }
 
 program

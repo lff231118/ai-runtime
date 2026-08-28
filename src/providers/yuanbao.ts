@@ -1,0 +1,58 @@
+import { ProviderConfig } from './base.js';
+import { BaseWebChatAdapter } from './BaseWebChatAdapter.js';
+import { YUANBAO_PROTOCOL } from '../network/protocols.js';
+
+/**
+ * 腾讯元宝（yuanbao.tencent.com）适配器。
+ *
+ * 核心架构结论（2026-08-27 真实登录 + 长文回复 CDP 抓包实测，capture-yuanbao-cdp）：
+ *   - 正文通道是 HTTP SSE：POST https://yuanbao.tencent.com/api/chat/{conversationId}
+ *     → text/event-stream，帧 data: {"type":"text","msg":"<token>"}，结束标记 data: [DONE]。
+ *   - WebSocket（wss://wss.yuanbao.tencent.com/wss/connection）只做 auth-bind 鉴权 +
+ *     ping 心跳 + project_update/directed 通知（"元宝已为您生成回答"），**不携带正文**。
+ *   - 故无需新增 WS 采集层，复用现有 http-sse 层即可（YUANBAO_PROTOCOL）。
+ *   - ⚠️ CP1252 双重编码：CDP response.body() 抓到的正文是 UTF-8 被当 Latin-1 读的乱码
+ *     （"腾讯"→"è…¾è®¯"）。ResponseListener 已统一走 decodeBodyBuffer 自动还原（启发式，
+ *     含 CJK 才采纳），中文对话可被正确还原；集成后需跑一次长文双轨复测确认零乱码。
+ *
+ * 选择器依据（2026-08-27 真实登录 + 长文实测）：
+ *   - input：Quill 编辑器 div.ql-editor（contenteditable），placeholder="点击输入文字"。
+ *   - send：实测 Enter 发送成功（probe 日志 Enter pressed），无需独立发送按钮。
+ *   - stop：未专门抓取，留空 → 信号 B。
+ *   - copy：实测找到 div.ToolbarCopy_icon__5Odjl aria="复制"，但父级是问题侧
+ *           agent-chat__question-toolbar__copy-wrapper；AI 回复侧复制按钮需 hover AI 气泡
+ *           复扫精确父级限定（暂用 [aria-label="复制"] 候选 + 注释标注待复扫）。
+ *   - container：实测回复正文在 .hyc-content-md.hyc-content-md-done（+ .hyc-common-markdown、
+ *                 .agent-chat__bubble--ai），完成态类名 hyc-content-md-done 可用于信号 B。
+ */
+const CONFIG: ProviderConfig = {
+  name: 'yuanbao',
+  homeUrl: 'https://yuanbao.tencent.com/',
+  newChatUrl: 'https://yuanbao.tencent.com/',
+  inputSelector: 'div.ql-editor',
+  inputType: 'contenteditable',
+  inputSelectorCandidates: [
+    'div.ql-editor',
+    '[contenteditable="true"]',
+    'textarea',
+  ],
+  // Enter 发送（实测），不设 sendButtonSelector
+  // 水合窗口：Quill 编辑器需等待初始化
+  readyDelayMs: 2000,
+  // 信号 A：留空 → 信号 B（hyc-content-md-done 容器静默判完成）
+  stopButtonSelector: '',
+  // 复制按钮：实测 aria="复制"，但需精确父级限定（问题侧/AI 侧同名），待 hover 复扫
+  copyButtonSelector: '[aria-label="复制"]',
+  // 回复容器（实测确认）：AI 回复的 markdown 正文块，done 后缀类名标记完成
+  responseContainerSelector: '.hyc-content-md.hyc-content-md-done',
+  loginUrl: 'https://yuanbao.tencent.com/',
+  protocol: YUANBAO_PROTOCOL,
+  // 网络层实测为 HTTP SSE（正文通道），但 CP1252 乱码 + primary 路径未经真机双轨复测
+  // → 先 shadow，复测确认 decodeBodyBuffer 还原零乱码后再翻 primary。
+  captureMode: 'shadow',
+};
+
+export class YuanbaoAdapter extends BaseWebChatAdapter {
+  readonly name = CONFIG.name;
+  readonly config = CONFIG;
+}

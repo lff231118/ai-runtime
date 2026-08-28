@@ -265,10 +265,70 @@ export const GEMINI_PROTOCOL: ProtocolConfig = {
   encrypted: false,
 };
 
+/* ============ 千问国内版 / 腾讯元宝（2026-08-27 实跑验证，2026-08-28 草案收紧） ============ */
+
+/**
+ * 千问国内版（www.qianwen.com / chat2.qianwen.com）正文提取：
+ *   SSE 每帧 data:{ data:{ messages:[{mime_type, content, status}] } }。
+ *   - 正文帧 mime_type='multi_load/iframe'，content 为全量累积文本（cumulative）；
+ *   - 控制帧 signal/post、bar/progress、bar/iframe、survey/card 无 content（extractor 返回 null 天然跳过）。
+ *   cumulative 模式下 parser 自动取最长（=最终答案）。
+ */
+function qianwenContentExtractor(chunk: any): string | null {
+  const messages = chunk?.data?.messages;
+  if (!Array.isArray(messages)) return null;
+  for (const m of messages) {
+    if (typeof m?.content === 'string' && m.content.length > 0) return m.content;
+  }
+  return null;
+}
+
+export const QIANWEN_PROTOCOL: ProtocolConfig = {
+  type: 'http-sse',
+  host: 'chat2.qianwen.com',
+  // ⚠️ Risk② 收紧（2026-08-28）：原排查稿 /^\/api\/v2\/chat/ 未锚结尾，会误配
+  //   /api/v2/chat-foo、/api/v2/chatbot 等兄弟端点。探针实测 pathname 精确为 /api/v2/chat
+  //   （query 在 search 不进 pathname）→ 锚 $ 不影响匹配、零成本排除子路径。
+  pathnamePattern: /^\/api\/v2\/chat$/,
+  endMarker: /"status"\s*:\s*"complete"/,
+  contentExtractor: qianwenContentExtractor,
+  chunkMode: 'cumulative',
+  requestBodyHasPrompt: true,
+  encrypted: false,
+};
+
+/**
+ * 腾讯元宝（yuanbao.tencent.com）正文通道：HTTP SSE。帧 data:{"type":"text","msg":"<token>"}（delta 逐 token）。
+ *   - 控制帧 {"type":"text"}（无 msg）→ 跳过；event: speech_type / data: status / data: text 非 JSON → 跳过。
+ *   - ⚠️ Risk③ 守卫（2026-08-28）：仅接受 type==='text' 的 msg。深度思考/检索模式若用同结构
+ *     {"type":"reasoning"|"search","msg":...} 帧下发，朴素 getByPath('msg') 会把它拼进正文 → 污染。
+ *     显式 type 过滤零成本结构性排除。**必要但不充分**：若思考帧也用 type:'text' 仅 msg 内容不同，
+ *     本守卫失效，须真机深度思考复测（硬门槛）验证，不能靠加过滤解决。
+ *   - ⚠️ CP1252 双重编码由 ResponseListener 统一调用的 decodeBodyBuffer 自动启发式还原（含 CJK 才采纳）。
+ */
+function yuanbaoContentExtractor(chunk: any): string | null {
+  if (chunk?.type !== 'text') return null; // 仅文本帧，排除思考/检索/工具帧
+  const m = chunk?.msg;
+  return typeof m === 'string' && m.length > 0 ? m : null;
+}
+
+export const YUANBAO_PROTOCOL: ProtocolConfig = {
+  type: 'http-sse',
+  host: 'yuanbao.tencent.com',
+  pathnamePattern: /^\/api\/chat\/[A-Za-z0-9]+$/, // conversationId 动态段
+  endMarker: '[DONE]',
+  contentExtractor: yuanbaoContentExtractor, // Risk③：替换原 contentFieldPath:'msg'
+  chunkMode: 'delta',
+  requestBodyHasPrompt: true,
+  encrypted: false,
+};
+
 export const PROTOCOLS: Record<string, ProtocolConfig> = {
   qwen: QWEN_PROTOCOL,
   deepseek: DEEPSEEK_PROTOCOL,
   claude: CLAUDE_PROTOCOL,
   chatgpt: CHATGPT_PROTOCOL,
   gemini: GEMINI_PROTOCOL,
+  qianwen: QIANWEN_PROTOCOL, // 新增：国内版，与 qwen(国际版) 并存不冲突
+  yuanbao: YUANBAO_PROTOCOL, // 新增
 };

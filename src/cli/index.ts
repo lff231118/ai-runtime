@@ -2,6 +2,7 @@
 import { Command } from 'commander';
 import { RuntimeCore } from '../core/RuntimeCore.js';
 import { RuntimeHttpServer, DEFAULT_PORT } from '../server/RuntimeHttpServer.js';
+import { resolveHardCapMs } from '../config/hardCap.js';
 import { ChatGptAdapter } from '../providers/chatgpt.js';
 import { ClaudeAdapter } from '../providers/claude.js';
 import { GeminiAdapter } from '../providers/gemini.js';
@@ -58,7 +59,7 @@ program
     registerProviders(runtime);
     await runtime.start({ headless: !opts.headed, stealth: true });
     try {
-      const markdown = await runtime.run(name, prompt, extra);
+      const { markdown } = await runtime.run(name, prompt, extra);
       printMarkdown(markdown);
     } finally {
       await runtime.stop();
@@ -89,6 +90,12 @@ program
   .description('启动常驻 HTTP 服务（P6），暴露 REST+SSE 端点供 GUI/CLI 调用')
   .option('--port <port>', 'HTTP 监听端口（默认 8787，可被 AIRUNTIME_HTTP_PORT 覆盖）')
   .action(async (opts) => {
+    // 诊断（2026-08-27）：Core 侧 env + 最终解析出的硬上限。配合 GUI 侧 [diagnose] 落盘日志对比，
+    // 定位 env 透传链哪一段丢（见 docs/decisions-log.md §11）。落到 core-stdio.log。
+    console.log(
+      `[diagnose] core.env.AIRUNTIME_HARD_CAP_MS=${process.env.AIRUNTIME_HARD_CAP_MS ?? '(unset)'} ` +
+        `| resolved hardCapMs=${resolveHardCapMs()} @ ${new Date().toISOString()}`,
+    );
     // P0 韧性兜底（2026-08-25 实测）：Core 作为常驻 HTTP 服务，任何未被业务捕获的异常
     // （如浏览器事件回调里的偶发错误、已关闭 page 的延迟响应）绝不允许崩进程——
     // 否则 8787 服务随 Core 一起死，违反「exe 在跑 = 服务在跑」。注册全局兜底：记录并继续，

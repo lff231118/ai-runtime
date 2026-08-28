@@ -79,6 +79,16 @@ async function connectOrSpawnCore(): Promise<{ reused: boolean }> {
   // 与 gui-events.log 分工——gui-events 记 GUI 操作/状态事件，core-stdio 记 Core 进程自身输出
   // （崩溃栈、启动异常、HTTP 报错）。终端不弹 + 排错链路不断，两全。
   const CORE_STDIO_LOG = path.join(GUI_DEBUG_DIR, 'core-stdio.log');
+  // 诊断（2026-08-27）：把 GUI 侧 env.AIRUNTIME_HARD_CAP_MS 落盘，配合 Core 侧 [diagnose] 日志对比，
+  // 定位 env 是「没进 GUI（User 注册表未生效/.bat 没跑）」还是「GUI→Core 透传丢失（UAC 提权新令牌
+  // 不继承父进程 env）」。详见 docs/decisions-log.md §11。
+  try {
+    if (!fs.existsSync(GUI_DEBUG_DIR)) fs.mkdirSync(GUI_DEBUG_DIR, { recursive: true });
+    fs.appendFileSync(
+      CORE_STDIO_LOG,
+      `[diagnose] gui.env.AIRUNTIME_HARD_CAP_MS=${process.env.AIRUNTIME_HARD_CAP_MS ?? '(unset)'} @ ${new Date().toISOString()}\n`,
+    );
+  } catch { /* 诊断写入失败不影响主流程 */ }
   const appendCoreStdio = (buf: Buffer): void => {
     try {
       fs.mkdirSync(GUI_DEBUG_DIR, { recursive: true });

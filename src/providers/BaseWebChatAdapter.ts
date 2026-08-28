@@ -1,7 +1,8 @@
 import type { BrowserContext, Page } from 'playwright';
 import { ProviderAdapter, ProviderConfig, WaitOptions, type CaptureAnswerResult, type CaptureMode } from './base.js';
 import { ResponseExtractor } from '../extractor/ResponseExtractor.js';
-import { ResponseListener } from '../network/ResponseListener.js';
+import { ResponseListener, type CapturedResult } from '../network/ResponseListener.js';
+import { resolveHardCapMs } from '../config/hardCap.js';
 
 /** shadow 模式下网络捕获的有界超时：网络结果非权威，仅记相似度，不必等满 120s */
 const SHADOW_NET_TIMEOUT_MS = 15_000;
@@ -11,6 +12,13 @@ const SIGNAL_C_PROBE_MS = 10_000;
 /** 信号 C 命中后，等 DOM 把最后若干 chunk 渲染收尾，避免 copyButton .last() 误命中用户气泡。 */
 const SIGNAL_C_SETTLE_MS = 1000;
 /**
+ * sendPrompt 写文本前等待输入框出现的最大时长。
+ * 背景（2026-08-26 翠花+Claude 交叉审评）：原先裸 `waitForSelector(sel)` 未传 timeout，
+ * 回落 Playwright 默认 30s；claude 长文水合慢、输入框晚于 30s 出现在 DOM，
+ * 超时抛错被当「发送失败」误判。补显式 60s（claude 水合余量充足），独立于 debug harness。
+ */
+const SEND_INPUT_WAIT_MS = 60_000;
+/**
  * waitForResponse 整体硬上限（呼应 end-to-end-runbook.md §2）。
  * 背景：primary provider（chatgpt/claude/deepseek/qwen）走信号 C（网络权威），当 DOM 容器
  * 选择器失效时网络通道会兜底补全——慢速 provider（qwen 实测 ~100s）合法耗时远超旧的 90s 约定。
@@ -18,7 +26,10 @@ const SIGNAL_C_SETTLE_MS = 1000;
  * 能据此设定确定性的客户端超时（≥120s），避免「服务器即将成功却先被自己 90s 超时掐断」的假阴性。
  * 计算方式：从 start 起算的剩余预算 = max(0, HARD_CAP - elapsed)，确保整体 wall-clock ≤ 120s。
  */
-const WAIT_RESPONSE_HARD_CAP_MS = 120_000;
+// 整体硬上限信封（呼应 ResponseListener.RESPONSE_HARD_CAP_MS）。
+// 单一解析点 `resolveHardCapMs()`（同 ResponseListener）：env > settings.json > 默认 120000。
+// 与 ResponseListener 共享同一解析点，确保测试时两处一致收紧（见 decisions-log §11）。
+const WAIT_RESPONSE_HARD_CAP_MS = resolveHardCapMs();
 
 /**
  * 主流 Web Chat Provider 的通用实现基类。
@@ -119,7 +130,7 @@ export abstract class BaseWebChatAdapter implements ProviderAdapter {
 
   async sendPrompt(page: Page, prompt: string): Promise<void> {
     const sel = await this.resolveInputSelector(page);
-    await page.waitForSelector(sel);
+    await page.waitForSelector(sel, { timeout: SEND_INPUT_WAIT_MS });
 
     if (this.config.inputType === 'contenteditable') {
       // 模拟粘贴：CDP Input.insertText
@@ -251,6 +262,11 @@ export abstract class BaseWebChatAdapter implements ProviderAdapter {
     const hasContainer = !!this.config.responseContainerSelector;
     const netActive = opts.useSignalC === true && !!this.netListener;
     const start = Date.now();
+    console.log(
+      `[diag:waitForResponse] start netActive=${netActive} useSignalC=${opts.useSignalC} ` +
+        `listener=${!!this.netListener} hasContainer=${hasContainer} ` +
+        `timeout=${timeout} WAIT_HARD_CAP_MS=${WAIT_RESPONSE_HARD_CAP_MS} SIGNAL_C_PROBE_MS=${SIGNAL_C_PROBE_MS}`,
+    );
 
     // ===== P0-2：DOM 门禁与信号 C 并行竞争，防「过时选择器单点废 provider」=====
     // 旧逻辑：DOM 容器门禁是硬前置，60s 未出现即 throw → primary（网络权威）provider 却因过时选择器直接废。
@@ -290,20 +306,27 @@ export abstract class BaseWebChatAdapter implements ProviderAdapter {
         netPromise.then((v) => ({ t: 'net' as const, v })),
       ]);
       if (first.t === 'net' && first.v) {
+        console.log(`[diag:waitForResponse] 信号C早命中 → 采信网络，跳过DOM门禁`);
         this.dbg('信号 C 早命中：网络流结束且拿到正文，采信为完成信号，跳过 DOM 门禁与信号 A/B');
         return;
       }
       const domOk = first.t === 'dom' ? first.v : await domPromise;
       const netHit = await netPromise;
+      console.log(`[diag:waitForResponse] race结果 first=${first.t}/${first.v} domOk=${domOk} netHit=${netHit}`);
       if (netHit) {
+        console.log(`[diag:waitForResponse] 信号C命中（晚于DOM） → 采信网络`);
         this.dbg('信号 C 命中（DOM 门禁超时或晚于网络）：网络通道成功，采信为完成信号，跳过信号 A/B');
         return;
       }
       if (domOk) {
+        console.log(`[diag:waitForResponse] 走 DOM 信号 A/B（容器已出现，网络未命中）`);
         this.dbg('DOM 门禁通过但信号 C 未命中 → 走信号 A/B（网络在 captureAnswer 兜底）');
         // 继续到下方信号 A/B
       } else {
         // 区分两类失败，便于调用方排查（翠花/Claude 建议）：DOM 未出现 + 网络也未命中
+        console.log(
+          `[diag:waitForResponse] THROW: 容器${Math.round(containerGateMs / 1000)}s未出现 且 网络未匹配 → 抛错(ok:false)`,
+        );
         throw new Error(
           `waitForResponse: 回复容器（${this.config.responseContainerSelector}）${Math.round(containerGateMs / 1000)}s 内未出现，` +
             `且网络监听也未匹配到响应。可能是该 Provider 的容器选择器已随页面改版失效，` +
@@ -318,6 +341,9 @@ export abstract class BaseWebChatAdapter implements ProviderAdapter {
         await page.waitForSelector(this.config.responseContainerSelector, { timeout: containerGateMs });
         this.dbg(`回复容器已出现：${this.config.responseContainerSelector}`);
       } catch {
+        console.log(
+          `[diag:waitForResponse] THROW: 容器${Math.round(containerGateMs / 1000)}s未出现（无网络监听）`,
+        );
         throw new Error(
           `waitForResponse: ${Math.round(containerGateMs / 1000)} 秒内未出现回复容器（${this.config.responseContainerSelector}）。` +
             `可能是消息未真正发出，或该 Provider 的容器选择器已失效，需要重新采集。`,
@@ -422,13 +448,23 @@ export abstract class BaseWebChatAdapter implements ProviderAdapter {
   beginNetworkCapture(context: BrowserContext, captureModeOverride?: CaptureMode): void {
     this.disposeNetworkCapture();
     const mode = captureModeOverride ?? this.resolveCaptureMode();
-    if (mode === 'off') return;
     const cfg = this.config.protocol;
-    if (!cfg || cfg.encrypted) return;
+    console.log(
+      `[diag:beginNetworkCapture] mode=${mode} capModeOverride=${captureModeOverride ?? '(unset)'} ` +
+        `protocol=${cfg ? cfg.host : '(NONE/undefined)'} encrypted=${cfg?.encrypted ?? '(n/a)'}`,
+    );
+    if (mode === 'off') {
+      console.log('[diag:beginNetworkCapture] SKIP: mode=off');
+      return;
+    }
+    if (!cfg || cfg.encrypted) {
+      console.log('[diag:beginNetworkCapture] SKIP: protocol 为空或已加密 → 不挂监听（netListener 保持 null）');
+      return;
+    }
     this.netCtx = context;
     this.netListener = new ResponseListener(cfg);
     this.netListener.attach(context);
-    this.dbg('network capture 监听已挂（host 匹配后取首个 POST 响应）');
+    this.dbg('network capture 监听已挂（host 匹配后跨匹配响应累积正文）');
   }
 
   /** 释放网络监听：detach 并清空引用。幂等，可重复调用（captureAnswer 内部与 finally 都会走到） */
@@ -440,18 +476,20 @@ export abstract class BaseWebChatAdapter implements ProviderAdapter {
     this.netCtx = null;
   }
 
-  /** 等待网络捕获完成并取文本；无监听 / 超时 / 对方中断 → 返回 null（交由选择器兜底） */
-  private async awaitNetworkCapture(timeoutMs = 120_000): Promise<{ text: string | null; error?: Error }> {
+  /** 等待网络捕获完成并取结果；无监听 / 对方中断 → 返回 { result: null }（交由选择器兜底） */
+  private async awaitNetworkCapture(
+    timeoutMs: number = WAIT_RESPONSE_HARD_CAP_MS,
+  ): Promise<{ result: CapturedResult | null; error?: Error }> {
     const listener = this.netListener;
     const ctx = this.netCtx;
     this.netListener = null;
     this.netCtx = null;
-    if (!listener || !ctx) return { text: null };
+    if (!listener || !ctx) return { result: null };
     try {
-      const text = await listener.waitForComplete(timeoutMs);
-      return { text: text || null };
+      const result = await listener.waitForComplete(timeoutMs);
+      return { result };
     } catch (err) {
-      return { text: null, error: err instanceof Error ? err : new Error(String(err)) };
+      return { result: null, error: err instanceof Error ? err : new Error(String(err)) };
     } finally {
       listener.detach(ctx);
     }
@@ -478,32 +516,73 @@ export abstract class BaseWebChatAdapter implements ProviderAdapter {
     // - shadow：网络结果非权威（仅记相似度供 Step 3 对照），用短超时避免阻塞返回。
     //   不能纯 fire-and-forget —— ExecutionEngine.finally 会立即 page.close()，
     //   放任网络 await 落空会导致 response.text() 因 navigated-away 失败，丢失 Step 3 相似度数据。
-    // - primary：网络是权威输出，需要等流式完整，保留较长超时（显式传入可覆盖）。
-    const netTimeoutMs = opts.netTimeoutMs ?? (mode === 'shadow' ? SHADOW_NET_TIMEOUT_MS : 120_000);
+    // - primary：网络是权威输出，需要等流式完整，超时上限跟随 WAIT_RESPONSE_HARD_CAP_MS
+    //   （即 resolveHardCapMs()：env AIRUNTIME_HARD_CAP_MS > settings.json hardCapMs > 默认 120000）
+    //   ——与 ResponseListener.RESPONSE_HARD_CAP_MS、waitForResponse 整体信封三处一致（同解析点），
+    //   确保测试时调低/调高阈值三处同步生效，杜绝「硬编码 120s 抢在前触发」把本该继续等待的请求
+    //   提前误判为截断。env 在 UAC 提权链上不继承，故以 settings.json 为可靠来源（见 decisions-log §11）。
+    const netTimeoutMs = opts.netTimeoutMs ?? (mode === 'shadow' ? SHADOW_NET_TIMEOUT_MS : WAIT_RESPONSE_HARD_CAP_MS);
     const net = await this.awaitNetworkCapture(netTimeoutMs);
+    const netText = net.result?.text ?? null;
     // 归一行尾（\r\n ↔ \n）后再比相似度：选择器文本（innerText）带 \r，网络流纯 \n，
     // 字面字节差会无谓压低相似度、掩盖真实内容分歧。
-    const sim = similarity(selText.replace(/\r/g, ''), (net.text ?? '').replace(/\r/g, ''));
+    const sim = similarity(selText.replace(/\r/g, ''), (netText ?? '').replace(/\r/g, ''));
+    // ⚠️ 非门禁日志：此前该信息被 gated dbg 隐藏（AIRUNTIME_DEBUG 未设时不打印），导致始终缺网络侧实证。
+    // 无条件打印，供一次重启即定位：网络是否真正捕获、complete 真假、匹配响应数、与 18s 硬上限关系。
+    console.log(
+      `[diag:captureAnswer] mode=${mode} netText=${netText ? 'present len=' + netText.length : 'NULL'} ` +
+        `complete=${net.result?.complete} matched=${net.result?.matchedResponses} ` +
+        `相似度=${(sim * 100).toFixed(1)}% netTimeoutMs=${netTimeoutMs} ` +
+        `WAIT_RESPONSE_HARD_CAP_MS=${WAIT_RESPONSE_HARD_CAP_MS}`,
+    );
     this.dbg(
-      `[capture] mode=${mode} 选择器 len=${selText.length} 网络 len=${(net.text ?? '').length} 相似度=${(sim * 100).toFixed(1)}%`,
+      `[capture] mode=${mode} 选择器 len=${selText.length} 网络 len=${(netText ?? '').length} ` +
+        `相似度=${(sim * 100).toFixed(1)}% 完整=${net.result?.complete} 匹配响应数=${net.result?.matchedResponses}`,
     );
 
     if (mode === 'shadow') {
       // 选择器权威；记录差异供 Step 3 自动对照
-      return { text: selText, source: 'selector', netText: net.text ?? null, selText, similarity: sim };
+      return {
+        text: selText,
+        source: 'selector',
+        netText,
+        selText,
+        similarity: sim,
+        netComplete: net.result?.complete,
+        // ⚠️ shadow 模式（当前仅 gemini）：对外 text 恒取自 DOM（selText，权威），
+        // 其完整性不受网络捕获超时影响，故 truncated 固定为 false。
+        // 网络捕获在 shadow 下仅用于记相似度（Step 3 对照），其 15s 软超时（SHADOW_NET_TIMEOUT_MS）
+        // 触发不代表用户拿到的内容被截断——否则会系统性地把 gemini 正常长回复误报为 truncated:true。
+        netMatchedResponses: net.result?.matchedResponses,
+        truncated: false,
+      };
     }
 
     // primary：网络优先，空则回退
-    if (net.text && net.text.length > 0) {
-      return { text: net.text, source: 'network', netText: net.text, selText, similarity: sim };
+    if (netText && netText.length > 0) {
+      return {
+        text: netText,
+        source: 'network',
+        netText,
+        selText,
+        similarity: sim,
+        netComplete: net.result?.complete,
+        netMatchedResponses: net.result?.matchedResponses,
+        truncated: net.result?.complete === false,
+      };
     }
     return {
       text: selText,
       source: 'network-fallback',
-      netText: net.text ?? null,
+      netText,
       selText,
       similarity: sim,
       netError: net.error?.message,
+      netComplete: net.result?.complete,
+      // 回退到 DOM（selText，权威）：返回的是完整选择器文本，故 truncated 固定 false
+      // （与 shadow 同规——凡以 DOM 为最终来源，完整性不受网络层 complete 影响）。
+      netMatchedResponses: net.result?.matchedResponses,
+      truncated: false,
     };
   }
 

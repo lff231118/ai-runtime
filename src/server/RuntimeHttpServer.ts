@@ -204,21 +204,31 @@ export class RuntimeHttpServer {
       if (method === 'POST' && runMatch) {
         const name = decodeURIComponent(runMatch[1]);
         const body = await this.readJson(req);
+        const runStart = Date.now();
+        const promptLen = String(body.prompt ?? '').length;
+        // 调用级日志（核心缺口补丁：外部 Agent 经 HTTP 发的 /run 之前完全无落盘，
+        // 导致复验时无法核对调用轨迹，见 2026-08-26 评审）。
+        console.log(`[run] provider=${name} prompt_len=${promptLen} started`);
         try {
-          const markdown = await this.core.run(name, String(body.prompt ?? ''), {
+          const exec = await this.core.run(name, String(body.prompt ?? ''), {
             loginTimeoutMs: typeof body.loginTimeoutMs === 'number' ? body.loginTimeoutMs : undefined,
             debug: body.debug === true,
           });
-          return this.json(res, { ok: true, markdown });
+          const elapsed = Date.now() - runStart;
+          // truncated 透传：调用方据此前缀区分「正常收尾」vs「硬上限兜底截断」（呼应硬性要求①）
+          console.log(`[run] provider=${name} ok=true elapsed=${elapsed}ms truncated=${exec.truncated ?? false}`);
+          return this.json(res, { ok: true, markdown: exec.markdown, truncated: exec.truncated ?? false });
         } catch (e) {
           // P1 结构化错误（2026-08-25 实测）：原先 /run 失败只抛 500 或空 markdown，调用方无法区分。
           // 现在统一返回 { ok:false, code, message }，让 agent 能据此决策（而非误以为服务宕机）。
+          const elapsed = Date.now() - runStart;
           const msg = String((e as Error)?.message ?? e).split('\n')[0];
           const code = /not launched/i.test(msg)
             ? 'BROWSER_NOT_STARTED'
             : /Target page|context or browser has been closed|已关闭|login|登录/i.test(msg)
               ? 'SESSION_INVALID'
               : 'RUN_FAILED';
+          console.log(`[run] provider=${name} ok=false elapsed=${elapsed}ms code=${code}`);
           // 登录态失效 → 把该 provider 标 offline，使 /api/providers 不再虚假报 online（消除「假在线」）。
           if (code === 'SESSION_INVALID') {
             this.liveStatus.set(name, 'offline');

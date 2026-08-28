@@ -4,7 +4,7 @@ import { SessionManager } from '../session/SessionManager.js';
 import { SessionWatcher, SessionStatus } from '../session/SessionWatcher.js';
 import { ExecutionEngine } from '../execution/ExecutionEngine.js';
 import { ProviderManager } from '../providers/ProviderManager.js';
-import type { ProviderAdapter } from '../providers/base.js';
+import type { ProviderAdapter, CaptureAnswerResult } from '../providers/base.js';
 
 /** Runtime Core：统一生命周期管理（核心层） */
 export class RuntimeCore {
@@ -253,7 +253,11 @@ export class RuntimeCore {
    * 若未发现登录态，自动进入首次登录流程（headed）。
    * MVP 单实例串行；每次 newContext，互不污染。
    */
-  async run(provider: string, prompt: string, opts?: { loginTimeoutMs?: number; debug?: boolean }): Promise<string> {
+  async run(
+    provider: string,
+    prompt: string,
+    opts?: { loginTimeoutMs?: number; debug?: boolean },
+  ): Promise<{ markdown: string; truncated: boolean }> {
     if (!SessionManager.exists(provider)) {
       console.log(`[airuntime] 未找到 ${provider} 登录态，进入首次登录流程...`);
       await this.login(provider, { timeoutMs: opts?.loginTimeoutMs, debug: opts?.debug });
@@ -266,7 +270,7 @@ export class RuntimeCore {
 
     const ctx = await this.browser.newContext(storageState);
     try {
-      let result = '';
+      let result: CaptureAnswerResult | undefined;
       try {
         result = await this.engine.execute(ctx, adapter, prompt);
       } catch (e) {
@@ -281,7 +285,8 @@ export class RuntimeCore {
         throw e;
       }
       await SessionManager.save(ctx, provider); // 持久化最新登录态
-      return result;
+      // 透传 truncated（网络硬上限兜底截断信号），供 HTTP 响应区分两种收尾路径（呼应硬性要求①）
+      return { markdown: result?.text ?? '', truncated: result?.truncated ?? false };
     } finally {
       try {
         await ctx.close();

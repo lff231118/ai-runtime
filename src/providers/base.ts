@@ -60,6 +60,22 @@ export interface CaptureAnswerResult {
   similarity?: number;
   /** 网络捕获错误信息（primary 模式回退时发生） */
   netError?: string;
+  /**
+   * 网络捕获是否「完整收尾」（非截断兜底）。
+   * true=正常收尾（命中 endMarker / 静默窗自然到期）；false=120s 硬上限被迫截断兜底（结果可能不完整）。
+   * 呼应 2026-08-26 累积修复硬性要求①：让调用方/排查者能区分两种返回路径。
+   */
+  netComplete?: boolean;
+  /**
+   * 对外透出字段（统一命名为 truncated，语义直白）：true = 结果可能不完整。
+   * 对应 netComplete===false（网络 120s 硬上限被迫截断兜底）。
+   * ⚠️ 语义分叉（2026-08-26 评审）：true 可能同时覆盖「硬超时兜底截断」与「网络中断/解析失败」两类，
+   * 当前无法从一个布尔字段精确区分具体原因，调用方应统一视为「结果可能不完整，需谨慎/重试」，
+   * 不要隐含「true 就等于超时」的简化假设（详见 agent-integration-guide.md §7）。
+   */
+  truncated?: boolean;
+  /** 网络捕获累积期间匹配到的响应数（调试用；异常偏大可能意味着 matches() 过滤松动） */
+  netMatchedResponses?: number;
 }
 
 export interface WaitOptions {

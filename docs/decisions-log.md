@@ -39,6 +39,13 @@
 - **真相**：跨 provider（deepseek / qwen / chatgpt）同代理、同 CDP 路径、`netText` 全干净 → 代理若损应无差别污染，证伪。乱码是 claude 专属、发生在 `response.body()` 上游（CDP charset 怪癖）。
 - **教训**：跨对照组证据能快速证伪"全局污染"类假说。代理在大陆是必需通道，去掉是死路。
 
+### 3.3 "qwen 协议漂移" 判定（08-27 判，08-28 用对照组推翻）
+
+- **原假设（2026-08-27）**：18s 低阈值下 qwen `matchedCount=0`、网络未在 18s 内匹配到 → 判"协议漂移"（host / pathname / 选择器全过期），并据此 green-light 了 `probe-protocol.ts` 协议侦察任务。
+- **真相（2026-08-28，120s 对照组实测证伪）**：同一 qwen 在默认 120s 阈值下 `matchedCount=0→1`（**66.6s 才匹配到**）、`netText=present len=2027 complete=true`、内容自然收尾。说明 qwen 协议**没有漂移**——根因是响应慢（~67s）超过了 18s 低阈值窗口，不是端点变了。18s 下 `matchedCount=0` 仅是"窗口太短没追上"，并非"端点失效"。
+- **结论与撤销**：qwen 协议漂移判定**撤销**；原 green-light 的 qwen 协议侦察任务（`probe-protocol.ts` runbook，`docs/groupA-test-matrix.md` §9）**撤销、无需执行**。qwen 回归与各 primary provider 一致的栏 A + 低阈值/对照观测。
+- **教训（方法论，见 §6）**："低阈值下网络未匹配" 本身不能单独作为"协议漂移"证据，必须有更长/默认阈值的对照组排除"响应慢"这个更简单的解释。
+
 ---
 
 ## 4. chatgpt 已知局限（同类留痕）
@@ -73,6 +80,8 @@
 - **先做能验证的最小可行版本，真机跑通再往上加**：(c) 的降级路径即此思路。
 - **评审建议（含 Claude / 翠花）按证据视角采纳，不来源降权**；不采纳须给理由反驳。
 - **加外层包装时不顺手重构内层核心**：P6 给 `RuntimeCore` 包 HTTP 时只加薄包装、不动核心逻辑（start/stop/run/login/watchSession 保持现状）；发现内核硬伤先记 decisions-log 单独立项，不夹带在包装 PR 里（2026-08-06 对齐）。
+- **日志时间戳是 UTC（带 Z），读日志务必 +8h（2026-08-26 校准）**：`gui-events.log` 与 `core-stdio.log` 的时间字段均为 UTC（ISO 带 `Z`）。分析日志先 +8h 换算成北京时间再与用户截图/本地时间对线，否则会制造「时间对不上」的假矛盾（踩坑实录与留痕位置见 §12）。
+- **"低阈值下网络未匹配" 不能单独作"协议漂移"证据（2026-08-28 提炼，见 §3.3）**：单看 18s 低阈值下 qwen `matchedCount=0` 曾误判为协议端点漂移；用 120s 默认阈值对照组（66.6s 匹配到、`netText=2027` 完整）一键证伪。与"跨 provider 对照能快速证伪全局性假说"（§3.2）同源：先用"更简单解释（响应慢）"的对照组排除，再谈端点变化。后人遇"某 provider 低阈值网络抓不到"先加默认阈值对照组，别急着判漂移。
 
 ---
 
@@ -128,3 +137,47 @@
   - 在沙箱内执行 `npm install` / `git rm` / `git checkout --worktree` 等写操作时，**先意识到此环境坑**：npm install 可能误删、git 恢复可能落不了盘。
   - 大批量文件"消失"先查 `git ls-files` 比对磁盘，确认是环境误删而非真改动；HEAD 未被污染时优先 git 恢复，避免手动重建引入偏差。
   - 与 §2 claude headless、gemini 429 同类——属"环境/外部风控不确定性"，记一笔防再踩。
+
+---
+
+## 11. 测试开关 AIRUNTIME_HARD_CAP_MS（2026-08-26，仅测试用，常驻留痕）
+
+- **用途**：验证「硬上限截断兜底」路径时，把默认 120s 硬上限**临时调低**（如 `15000~20000`ms），让长文 provider 在可控时间内触发 `truncated:true`，从而断言透传链路（HTTP 响应 `truncated` 字段 + `[run]` 日志 + 日志记入）完整打通。
+- **三处一致设计（关键）**：`ResponseListener.RESPONSE_HARD_CAP_MS`、`BaseWebChatAdapter.WAIT_RESPONSE_HARD_CAP_MS`、以及 `captureAnswer` 中 primary 分支的网络捕获超时（`netTimeoutMs`，原来硬编码 `120_000`，2026-08-26 评审修为引用 `WAIT_RESPONSE_HARD_CAP_MS`）——**三处都经同一解析点 `resolveHardCapMs()`（src/config/hardCap.ts）**，优先级 `env AIRUNTIME_HARD_CAP_MS` > `data/settings.json hardCapMs` > 默认 120000。理由：网络层兜底（`resolveAccumulated(false)`）、`waitForResponse` 整体信封（remaining 预算）、primary 网络捕获等待是三道独立闸门；任一处仍卡死 120s 都会让截断路径验证不可控。三处一致收紧/放宽，测试才能稳定复现、且不会出现「硬编码 120s 抢在 env 之前触发、把本该继续等的请求提前误判为截断」的隐患。
+- **默认值零影响生产**：env 未设或非法值、且 `settings.json` 无 `hardCapMs` → 回落 `120000`ms。生产环境**绝不设**此 env，也**绝不**在 `data/settings.json` 留 `hardCapMs`。
+- **流程红线（2026-08-26 评审）**：验证完**必须恢复默认**（删 env 后重建 exe），否则生产会跑在缩短的硬上限下、长文 provider 被过早截断。本开关**写进 decisions-log**（即本条）留痕，确保日后排查知道「曾为测试改过」。
+- **验证步骤要求（评审）**：① 阈值先实测首 token 时间再定（不要拍脑袋）；② markdown 截断客观标准 `<30%`（截断组应明显短于完整长度）；③ **必须有对照组**——低阈值组断言 `truncated:true` + 日志 warn + `/run` 记入 + markdown<30% 正常长度；默认 120s 组断言 `truncated:false`。
+- **⚠️ 对照组 gemini 特殊处理（2026-08-26 评审修）**：gemini 走 shadow 模式，`captureAnswer` 在 shadow 分支把 `truncated` **写死为 `false`**（因对外 text 恒取自 DOM、其完整性不受网络捕获 15s 软超时影响）。故对照组若覆盖 gemini，**应断言其 `truncated` 始终 `false`**，绝不能预期 `true`——否则会误判为回归。该字段仅对 primary（chatgpt/claude/deepseek/qwen）有意义。
+
+- **env 透传在「双击 exe」场景下实测失效（2026-08-27 翠花实测根因）**：`AIRUNTIME_HARD_CAP_MS=18000` 在 `.bat set` + User 级注册表都设了，但 Core 实测 62/69/90.3s 仍走 120s 默认——`resolveHardCapMs()` 读到的 env 始终为空、`ok:false` 直接失败而非截断。根因 = Windows **UAC 提权**会创建新令牌、不继承父进程 User 级 env；Electron 打包 exe 经 `main.ts` `spawn(SERVE_BIN, [...], { env: process.env })` 启动时，`process.env` 里已无该 User 级 env。结论：在「双击 exe + 提权」这条路线上**依赖 env 不可靠**。
+- **可靠来源：`data/settings.json` 的 `hardCapMs`（2026-08-27 新增，绕开 env 继承链）**：`SettingsStore`（`src/config/settings.ts`）读写与 exe 同文件系统的 `data/settings.json`（打包后落点 `app/data/`），`resolveHardCapMs()` 在 env 缺失/非法时回落读它。测试时只需把 `{"hardCapMs": 18000}` 写进打包产物目录的 `data/settings.json`，**双击 exe 不设任何 env** 即可让低阈值生效——彻底绕开 UAC env 不继承问题。env 仅保留作开发机 CLI 快速覆盖。
+- **双点诊断日志（2026-08-27 新增，定位 env 丢失段）**：① GUI 侧 `main.ts` 在 `spawn` 前把 `process.env.AIRUNTIME_HARD_CAP_MS` 写进 `core-stdio.log`（`[diagnose] gui.env...`）；② Core 侧 `cli/index.ts` serve 入口 `console.log` `[diagnose] core.env... | resolved hardCapMs=...`。重启一次即可对比两点：若 gui.env 有值而 core.env 无值 → env 在 GUI→Core spawn 链丢失（UAC）；若两者都无值 → User 级 env 根本没进 GUI 进程。本次实测两点均为 `(unset)` + `resolved hardCapMs=18000`（已走 settings.json 通道）。
+- **⚠️ 生产清理红线（2026-08-27 强化）**：测试完毕**两件都必须做**，否则生产会跑在缩短的硬上限下、长文 provider 被过早截断：① 清除 User 注册表 `AIRUNTIME_HARD_CAP_MS`（`[Environment]::SetEnvironmentVariable('AIRUNTIME_HARD_CAP_MS', $null, 'User')`）；② 恢复默认重建——把 `data/settings.json` 的 `hardCapMs` 删掉或重置回 `120000`，再 `npm run preelectron && npm run pack`。本开关留痕于此条。
+
+- **情况 A 判定（DOM-网络时间差机制良性，2026-08-28 复测 + 边界）**：因果机制 = **CDP 网络捕获天然比 DOM 流式渲染慢**——网络响应到达时 DOM 往往已先渲染出完整文本；`waitForResponse` 在 18s 硬上限内若网络未追上（deepseek 14.8s / claude 35.7s 实测案例），走 DOM fallback 拿到**完整、自然收尾**内容（复测 netText 与 DOM 文本长度一致、相似度 100%）。**该机制经复测验证为良性（情况 A 成立），不造成内容缺失，无需单独立项。**
+  - **⚠️ 记录边界（务必如实写）**：原始那次真正暴露问题的运行（claude 35.7s 才到、被 18s 截断、因走 DOM fallback 故 `truncated:false`）的 **markdown 原文从未留存、无法再逐次验证**；本次复测用的是**不同 prompt（10 字 vs 21 字）、不同一次运行（14.8s 到）**。复测证明的是"当网络在 18s 内追上时内容完整、机制良性"，**绝不能写成"已证实上一轮那次运行内容完整"**——只能做类比推断（因果机制与 prompt 内容无关，两次仅网络到达时间点不同：14.8s vs 35.7s）。后人翻此条时，应看到的是"机制经复测验证良性，原始运行内容未留存、无法逐次验证，但同一因果机制下复测显示不构成内容缺失"，而非"验证过上一轮具体内容"。
+
+- **hardCapMs 泄漏风险 ↔ DOM-网络时间差竞速（2026-08-28 关联补强）**：本次发现**补强**了"必须在 `pack-restore` 强制剥离 `hardCapMs`"的必要性，使两条原本看似孤立的记录连成一体：
+  - 原担心：低阈值人为制造截断（生产长文被过早 `truncated:true`）。
+  - 新一层危害：若 `hardCapMs` **意外留在生产**，claude 这类"网络常在 15–35s 区间才追上"的 provider 会在生产里**随机、不可预测地触发 DOM-vs-网络时间差竞速**；且因 `network-fallback` 分支**恒 `truncated:false`**，调用方**完全看不到竞速发生过**——多数情况 DOM 兜底拿完整内容（如本次复测），但一旦网络卡更久或 DOM 渲染也遇延迟，风险敞口即在。
+  - 结论：**剥离逻辑与 DOM-网络时间差是相关而非孤立的两件事**，共同说明"结构性堵住 hardCapMs 泄漏"的必要性——这也正是 `pack-restore-data.js` 强制剥离 `hardCapMs` 的设计动机（见本条第 4–5 段及 `scripts/pack-restore-data.js`）。
+  - **131 字 vs 2027 字（18s vs 120s，qwen 实测，截至 2026-08-28 最直接的 hardCapMs 泄漏量化反例）**：18s 低阈值下 qwen 仅捕获 `netText` 约 **131 字**（部分、未完成）即被 `hardTimer` 截断；120s 默认阈值下同一响应完整捕获 **2027 字**、`complete=true`。这组对比量化证明：若 `hardCapMs` 意外留在生产（缩短硬上限），长文 provider——尤其 qwen 这类 ~67s 才完成的——会被过早截断、丢失 **93%+** 内容。这是"低阈值配置经 settings.json 通道潜入生产"危害最直白的实测量化；任何人想放宽"pack-restore 强制剥离 hardCapMs"这条红线时，这组数字是首选反例（与本条末"hardCapMs 泄漏 ↔ DOM-网络时间差竞速"互为表里）。
+
+> 关联：`truncated` 字段语义分叉 + shadow 恒 false 说明见 `docs/agent-integration-guide.md` §7；`[run]` 调用级日志补丁见 `src/server/RuntimeHttpServer.ts` 的 `/run` handler。
+
+---
+
+## 12. 日志时间戳是 UTC（带 Z）——读日志务必 +8h（2026-08-26 校准）
+
+- **事实**：`gui-events.log`（jsonl GUI 操作日志）与 `core-stdio.log`（Core 控制台）的时间字段均为 **UTC**（ISO 8601 带 `Z` 后缀）。
+- **纪律**：分析日志时**先 +8 小时**换算成北京时间，再与用户截图 / 本地时间对线。否则会出现「时间对不上」的假矛盾。
+- **踩坑实录**：gui-events.log 显示 `07:14Z`，曾被误当本地时间、与用户截图 `15:14` 对不上 → 误判「日志缺失 / 程序错乱」。实则 `07:14Z + 8h = 15:14` 完全吻合。根因只是没换算时区。
+- **排查 GUI / 真机时间线时，第一反应应是「先换算时区」**，而不是怀疑日志缺漏或程序异常。
+- **留痕位置（双写，评审要求）**：本条记在 decisions-log 方法论纪律 + WorkBuddy 用户级 `MEMORY.md`。
+
+## 13. 待办追踪（开放问题，不阻塞 Group A 提交）
+
+- **session-expired 判定 ↔ `openNewChat` 30s 超时 bug 混淆风险（2026-08-28 立项，Task #110）**：Group A 验证中 claude/chatgpt/gemini 三家报 `session expired`（报告归因 `openNewChat` 内 `waitForSelector` 硬编码 30s、未用 `SEND_INPUT_WAIT_MS=60000`）。但 mtime 检查只能证"会话旧"，**无法区分"真过期"与"网络抖动/页面加载慢被 30s 超时误判为过期"**——两者日志表现可能一致，故"自然过期"结论仍存假阳性可能。
+  - **代码侧修复已完成（在 Group A 工作树内）**：`src/providers/BaseWebChatAdapter.ts` 已引入 `SEND_INPUT_WAIT_MS = 60_000` 并用于 `sendPrompt` 的 `waitForSelector(sel, { timeout: SEND_INPUT_WAIT_MS })`，取代原裸 `waitForSelector(sel)`（回落 Playwright 默认 30s）。该修复已随 Group A 提交。
+  - **验收标准（修复后重验，需 headed 环境）**：① 用**同样的旧 session**（claude/chatgpt/gemini，pack 产物 mtime 分别 08-27 17:45 / 15:01 / 15:10）重跑，给足 60s；② 若仍 `expired` → 干净的真过期证据，坐实"自然过期"；③ 若给足时间反而能登入 → 前几次"过期"混有假阳性，须重新审视本次报告中"自然过期"结论的可信度。
+  - 状态：代码修复已随 Group A 合并；**重验为独立后续任务（Task #110），不阻塞 Group A 提交**。

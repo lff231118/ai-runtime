@@ -13,7 +13,7 @@
     "start": "node dist/cli/index.js",
     "preelectron": "npm run build && node scripts/copy-gui-assets.js",
     "electron": "electron dist/gui/main.js",
-    "pack": "electron-builder --dir",
+    "pack": "node scripts/pack-backup-data.js && electron-builder --dir && node scripts/pack-restore-data.js",
     "dist": "npm run preelectron && electron-builder",
     "verify:p-1": "tsx src/verify/feasibility.ts",
     "verify:engine": "tsx test/mock-verify.ts",

@@ -182,10 +182,20 @@
 
 ## 13. 待办追踪（开放问题，不阻塞 Group A 提交）
 
-- **session-expired 判定 ↔ `openNewChat` 30s 超时 bug 混淆风险（2026-08-28 立项，Task #110）**：Group A 验证中 claude/chatgpt/gemini 三家报 `session expired`（报告归因 `openNewChat` 内 `waitForSelector` 硬编码 30s、未用 `SEND_INPUT_WAIT_MS=60000`）。但 mtime 检查只能证"会话旧"，**无法区分"真过期"与"网络抖动/页面加载慢被 30s 超时误判为过期"**——两者日志表现可能一致，故"自然过期"结论仍存假阳性可能。
-  - **代码侧修复已完成（在 Group A 工作树内）**：`src/providers/BaseWebChatAdapter.ts` 已引入 `SEND_INPUT_WAIT_MS = 60_000` 并用于 `sendPrompt` 的 `waitForSelector(sel, { timeout: SEND_INPUT_WAIT_MS })`，取代原裸 `waitForSelector(sel)`（回落 Playwright 默认 30s）。该修复已随 Group A 提交。
-  - **验收标准（修复后重验，需 headed 环境）**：① 用**同样的旧 session**（claude/chatgpt/gemini，pack 产物 mtime 分别 08-27 17:45 / 15:01 / 15:10）重跑，给足 60s；② 若仍 `expired` → 干净的真过期证据，坐实"自然过期"；③ 若给足时间反而能登入 → 前几次"过期"混有假阳性，须重新审视本次报告中"自然过期"结论的可信度。
-  - 状态：代码修复已随 Group A 合并；**重验为独立后续任务（Task #110），不阻塞 Group A 提交**。
+- **session-expired 假阳性排查 —— 两个独立的 30s 超时场景，勿混为一谈（Task #110，2026-08-28 立项）**：Group A 验证中 claude/chatgpt/gemini 三家报 `session expired`。原 §13 把两处不同根因的 30s 超时混写、且归因与修复位置自相矛盾（同段既写"归因 `openNewChat`"又写"修复用于 `sendPrompt`"），已据代码 `git blame` + commit 注释核实纠正，明确拆分如下：
+  - **场景 A（2026-08-06，§7）：headless 下 `openNewChat` 30s 超时 —— 已收口，与本次无关**。claude 在 headless 模式不渲染可编辑输入框（反爬），`openNewChat` 阶段 `waitForSelector('div[contenteditable="true"]')` 永不成立 → 30s 超时（见 §7：根因 headless、修复 = 强制 headed `core.start({ headless: false })`）。此场景已由 §7 解决，**不是** #110 的对象。
+  - **场景 B（2026-08-28 Group A）：`sendPrompt` 水合慢 30s 超时 —— 本次修复对象**。claude 长文水合慢、输入框晚于 30s（Playwright 默认）出现在 DOM，`sendPrompt` 内裸 `waitForSelector(sel)` 超时 → 被当"发送失败"/误判。修复 commit `e431c8a` 引入 `SEND_INPUT_WAIT_MS = 60_000` 并**仅用于 `sendPrompt`**（`BaseWebChatAdapter.ts:133`，取代裸 `waitForSelector`）；常量注释白纸黑字写"sendPrompt 写文本前等待…claude 长文水合慢、输入框晚于 30s 出现→超时抛错误判"。**修复位置是 `sendPrompt`，不是 `openNewChat`**（原 §13"归因 openNewChat"为文档错误）。
+
+- **session-expired 真过期 vs 误判 仍不可区分（保留，未变）**：mtime 检查只能证"会话旧"，**无法区分"真过期"与"网络抖动/页面加载慢被超时误判为过期"**——两者日志表现可能一致，故"自然过期"结论仍存假阳性可能。该不确定性是 #110 立项初衷，与修复落在哪个函数无关。
+
+- **⚠️ `openNewChat` 裸 `timeout: 30000` 残留风险（与 #110 同构、从未被任何修复覆盖、未经真机验证）**：`BaseWebChatAdapter.ts:111` 的 `openNewChat` `waitForSelector(sel, { timeout: 30000 })` 自初始 commit `afa3565`（08-03）起**从未被 Group A 或任何 commit 改动**。场景 A 的 30s 是 headless 根因、已由 §7 强制 headed 收口；但**「headed 下输入框因慢水合晚于 30s 出现」的同构风险在 `openNewChat` 上仍敞开**——与场景 B 的失败模式完全对称，只是调用点不同。当前状态：未实锤复现、未加固、未验证。处理路径见下方验收标准②。
+
+- **验收标准（修复后 headed 真机重验，须两个调用点都覆盖，缺一不可 —— 对应 Claude 裁定③）**：
+  1. **`sendPrompt` 路径（确认已修复）**：用同样的旧 session（claude/chatgpt/gemini，pack 产物 mtime 分别 08-27 17:45 / 15:01 / 15:10）重跑，确认 `e431c8a` 的 60s 确实解决了当初水合慢误判；若给足时间反而能登入 → 前几次"过期"混有假阳性，须重新审视"自然过期"结论。
+  2. **`openNewChat` 路径（验证残留风险）**：专门制造/寻找一次慢水合场景（优先 claude 账号，因 claude 长文水合慢是已知特性），观察 30s 裸超时是否会被撞到。
+  3. **结果分流**：若 `openNewChat` 在真机被撞到 → 回头将其 30000 提至 60s（裁定②，此时为"确认问题后修复"、证据更硬）；若未撞到 → 本 § 记为「已知理论风险、同构于 #110 但未实锤、暂不处理」，不再纠结，可真正收尾。
+
+- **状态**：`sendPrompt` 修复已随 Group A 合并（场景 B 已修复）；`openNewChat` 加固（裁定②）暂不做、待 ③ 真机结果决定；重验为独立后续任务（Task #110），不阻塞 Group A 提交。
 
 ---
 

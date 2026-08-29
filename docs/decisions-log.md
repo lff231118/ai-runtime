@@ -11,6 +11,8 @@
 |---|---|---|
 | deepseek / qwen / chatgpt | `primary` | Phase 1 起即 primary |
 | claude | `primary` | shadow → **2026-08-05 翻 primary**（三方认可：Claude / 翠花 / 用户） |
+| qianwen | `primary` | 2026-08-29 翻 primary（net==sel 100% 逐字符相等，见 step3-dual-track-new.json） |
+| yuanbao | `shadow` | net 含 `[](@replace=0)` artifact，待 extractor strip 后再翻（见 §14） |
 | gemini | `shadow`（明确跳过） | Google 网络风控不确定性，不阻塞项目进程 |
 
 - **决策原则**：`captureMode` 显式写在各 provider 的 `CONFIG` 里；不设则回落全局默认 `shadow`（`BaseWebChatAdapter.ts`）。
@@ -184,3 +186,19 @@
   - **代码侧修复已完成（在 Group A 工作树内）**：`src/providers/BaseWebChatAdapter.ts` 已引入 `SEND_INPUT_WAIT_MS = 60_000` 并用于 `sendPrompt` 的 `waitForSelector(sel, { timeout: SEND_INPUT_WAIT_MS })`，取代原裸 `waitForSelector(sel)`（回落 Playwright 默认 30s）。该修复已随 Group A 提交。
   - **验收标准（修复后重验，需 headed 环境）**：① 用**同样的旧 session**（claude/chatgpt/gemini，pack 产物 mtime 分别 08-27 17:45 / 15:01 / 15:10）重跑，给足 60s；② 若仍 `expired` → 干净的真过期证据，坐实"自然过期"；③ 若给足时间反而能登入 → 前几次"过期"混有假阳性，须重新审视本次报告中"自然过期"结论的可信度。
   - 状态：代码修复已随 Group A 合并；**重验为独立后续任务（Task #110），不阻塞 Group A 提交**。
+
+---
+
+## 14. 元宝深度思考（Risk③）验证范围收窄（2026-08-29 收口）
+
+- **背景**：`yuanbaoContentExtractor`（`src/network/protocols.ts:309`）用 `type==='text'` 守卫排除思考/检索帧，但该守卫对"深度思考模式下的实际帧结构是否仍为 `type:'reasoning'`（被正确排除）还是也用 `type:'text'` 仅 msg 内容不同（守卫失效、思考内容污染正文）"——**未经验证**。
+- **真机数据**：2026-08-29 真机双轨（`data/step3-dual-track-new.json`）yuanbao 深度思考轮 sim=93.4%，根因归因 = net 文本末尾多出 `[](@replace=0)` 引用占位符 artifact + CRLF/LF 行尾差异；**去占位符+归一换行后 net/sel 逐字符相等、4gram=100%** → 默认路径（快速回答）下内容完整、无丢失。
+- **⚠️ 关键前提（截图铁证，2026-08-29）**：元宝的「深度思考」是输入框上方手动下拉选项（模型→快速回答 / 深度思考 / 专家模式），**默认选中"快速回答"**。Runtime 的 `/run` 调用路径（adapter 里无任何切换模型的动作）在默认情况下**不会进入深度思考模式**，除非用户上次手动切过且状态被浏览器持久化记住。
+- **决策——有意识收窄验收范围（非"验证通过"）**：
+  - **默认路径（快速回答）**：✅ 已用真机数据验证内容完整、artifact 归因清楚（末尾占位符+行尾差异）→ **#118 达标**。
+  - **深度思考场景**：❌ **未验证**，明确排除出本次验收范围。理由：(a) 该模式需用户手动下拉切换，Runtime 当前不具备自动触发能力；(b) 默认调用路径不会进入此模式。
+- **已知局限（留痕，与 §2 claude CP1252 / §4 chatgpt 白名单同类处理）**：
+  - `yuanbaoContentExtractor` 的 `type==='text'` 守卫对深度思考帧是否有效，仍是**未验证假设**。
+  - 若未来 (a) Runtime 增加了预设对话模式的能力（如自动选"深度思考"），或 (b) 元宝把默认策略从"快速回答"改成"深度思考"，**必须重新跑此项验证**，不能默认"当初测过"。
+  - 排查时若发现 yuanbao 输出含异常推理/思考类文本片段，应首先想到"可能进入了深度思考模式、type 守卫未拦截"，而不是从头排查协议端点。
+- **与 §3.1 "4012=截断"教训的对偶**：那次是"没验证却当成结论"；本次要避免的是"决定不验证被后人误读成验证过了"。本条留痕确保后人一看就知道"这个坑当初是有意跳过的、不是漏测的"。

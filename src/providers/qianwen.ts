@@ -45,9 +45,9 @@ const CONFIG: ProviderConfig = {
   responseContainerSelector: '.qk-markdown.qk-markdown-complete',
   loginUrl: 'https://www.qianwen.com/',
   protocol: QIANWEN_PROTOCOL,
-  // 网络层已实测 SSE 干净（fetch 拦截零乱码），但 ResponseListener 走 response.body()+decodeBodyBuffer
-  // 是另一条路径，未经真机双轨复测 → 先 shadow，复测通过后再翻 primary（渐进式灰度，同 claude 流程）。
-  captureMode: 'shadow',
+  // 网络层 SSE 干净（fetch 拦截零乱码）+ 真机双轨复测 net==sel 100% 逐字符相等
+  // （step3-dual-track-new.json）→ 2026-08-29 翻 primary（渐进式灰度，同 claude 流程）。
+  captureMode: 'primary',
 };
 
 export class QianwenAdapter extends BaseWebChatAdapter {

@@ -1,10 +1,10 @@
 /**
  * Step 3 真机双轨对照脚本（验证网络捕获方案 vs 选择器方案的一致性）
  * ------------------------------------------------------------------
- * 运行矩阵：5 Provider × 1 prompt（约 200 字回答）× 1 轮 = 5 次真实浏览器调用。
+ * 运行矩阵：7 Provider × 1 prompt（约 200 字回答）× 1 轮 = 7 次真实浏览器调用。
  *   —— 控制调用频次，降低触发风控/验证码的概率（原 20 次集中在同一 session 易撞限流）。
  *
- *   Provider：qwen / deepseek / claude / chatgpt / gemini
+ *   Provider：qwen / deepseek / claude / chatgpt / gemini / qianwen(国内版 chat2.qianwen.com) / yuanbao(元宝)
  *   prompt ：每轮从 QUESTION_BANK（15 道不同主题）随机洗牌弹出，单次运行内不重复，
  *            避免反复发送同一道题被风控识别为机器人。题目均引导生成中等长度回复。
  *   模式    ：NETWORK_CAPTURE=shadow（默认；选择器权威，网络仅记相似度）
@@ -28,7 +28,7 @@
  *
  * 反风控：每次调用之间随机 sleep 3~8s，不连续打。
  *
- * 运行（需在带显示器的机器上、且有 5 个 Provider 的有效 storageState；CMD 环境示例）：
+ * 运行（需在带显示器的机器上、且有 7 个 Provider 的有效 storageState；CMD 环境示例）：
  *   cd /d d:\vscodeworkefile\workbuddy\ai-runtime
  *   set PATH=C:\Users\xiaoz\.workbuddy\binaries\node\versions\22.22.2;%PATH%
  *   set AIRUNTIME_PROXY=http://127.0.0.1:7897
@@ -55,13 +55,15 @@ import { DeepSeekAdapter } from '../providers/deepseek.js';
 import { ClaudeAdapter } from '../providers/claude.js';
 import { ChatGptAdapter } from '../providers/chatgpt.js';
 import { GeminiAdapter } from '../providers/gemini.js';
+import { QianwenAdapter } from '../providers/qianwen.js';
+import { YuanbaoAdapter } from '../providers/yuanbao.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const OUT_JSON = path.resolve(__dirname, '../../data/step3-dual-track.json');
 
 // ---- 矩阵定义 ----
-const PROVIDERS = ['qwen', 'deepseek', 'claude', 'chatgpt', 'gemini'] as const;
+const PROVIDERS = ['qwen', 'deepseek', 'claude', 'chatgpt', 'gemini', 'qianwen', 'yuanbao'] as const;
 type ProviderName = (typeof PROVIDERS)[number];
 
 // 题目库（v2，全新替换）：旧版 28 道已全部剔除（此前复测反复命中的"白天的天空""海水"
@@ -124,10 +126,19 @@ const envProviders = (process.env.PROVIDERS ?? '')
   .split(',')
   .map((s) => s.trim())
   .filter(Boolean);
+// 仅接受已知 provider 名；非法名显式告警并丢弃（**绝不静默回退跑全量**，
+// 否则设 PROVIDERS=qianwen 会被 every() 校验失败误导成跑完 5 家老 provider，
+// 既浪费限流预算又没测到目标 provider）。
+const KNOWN = PROVIDERS as readonly string[];
+const validProviders = envProviders.filter((p) => KNOWN.includes(p));
+const invalidProviders = envProviders.filter((p) => !KNOWN.includes(p));
+if (invalidProviders.length > 0) {
+  console.warn(
+    `[step3] ⚠️ 忽略未识别的 PROVIDERS: ${invalidProviders.join(', ')}（有效: ${KNOWN.join(', ')}）`,
+  );
+}
 const TARGETS: ProviderName[] =
-  envProviders.length > 0 && envProviders.every((p) => (PROVIDERS as readonly string[]).includes(p))
-    ? (envProviders as ProviderName[])
-    : [...PROVIDERS];
+  validProviders.length > 0 ? (validProviders as ProviderName[]) : [...PROVIDERS];
 
 const ADAPTERS: Record<ProviderName, () => ProviderAdapter> = {
   qwen: () => new QwenAdapter(),
@@ -135,6 +146,8 @@ const ADAPTERS: Record<ProviderName, () => ProviderAdapter> = {
   claude: () => new ClaudeAdapter(),
   chatgpt: () => new ChatGptAdapter(),
   gemini: () => new GeminiAdapter(),
+  qianwen: () => new QianwenAdapter(),
+  yuanbao: () => new YuanbaoAdapter(),
 };
 
 // 各 Provider 网络层 host（与 protocols.ts 对齐），用于 netStatus=miss 时采集真实 POST pathname 做诊断。
@@ -144,6 +157,8 @@ const HOSTS: Record<ProviderName, string> = {
   claude: 'claude.ai',
   chatgpt: 'chatgpt.com',
   gemini: 'gemini.google.com',
+  qianwen: 'chat2.qianwen.com',
+  yuanbao: 'yuanbao.tencent.com',
 };
 
 // 风控/验证码关键词（中英文）。命中即标记 BLOCKED_SUSPECTED。
@@ -355,7 +370,7 @@ async function main(): Promise<void> {
 
   const bm = new BrowserManager();
   await bm.launch({ headless: false, stealth: true });
-  console.log('[step3] 浏览器已启动（headed）。请确保 5 个 Provider 的 storageState 有效，且代理环境就绪。');
+  console.log('[step3] 浏览器已启动（headed）。请确保 7 个 Provider 的 storageState 有效（qwen/deepseek/claude/chatgpt/gemini/qianwen/yuanbao），且代理环境就绪。');
 
   const records: Step3Record[] = [];
   let firstCall = true;

@@ -38,6 +38,8 @@ const TARGETS: Target[] = [
   { name: 'gemini',  url: 'https://gemini.google.com', loginUrl: 'https://accounts.google.com', inputSelectorGuess: 'div[contenteditable="true"]' },
   { name: 'deepseek', url: 'https://chat.deepseek.com', loginUrl: 'https://chat.deepseek.com', inputSelectorGuess: 'div[contenteditable="true"]' },
   { name: 'qwen',     url: 'https://chat.qwen.ai',     loginUrl: 'https://chat.qwen.ai',     inputSelectorGuess: 'div[contenteditable="true"]' },
+  { name: 'qianwen', url: 'https://www.qianwen.com',   loginUrl: 'https://www.qianwen.com',   inputSelectorGuess: 'div[contenteditable="true"]' },
+  { name: 'yuanbao', url: 'https://yuanbao.tencent.com', loginUrl: 'https://yuanbao.tencent.com', inputSelectorGuess: 'div[contenteditable="true"]' },
 ];
 
 interface ProviderResult {

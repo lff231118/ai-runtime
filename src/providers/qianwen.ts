@@ -45,12 +45,12 @@ const CONFIG: ProviderConfig = {
   responseContainerSelector: '.qk-markdown.qk-markdown-complete',
   loginUrl: 'https://www.qianwen.com/',
   protocol: QIANWEN_PROTOCOL,
-  // 网络层 SSE 干净（fetch 拦截零乱码），但真机双轨多样本（4+）复测发现 net 文本不完整：
-  // ① 图片 URL 被吞（长回复 net 丢 ~284 字符的 OSS 图片链接，sel 有 net 无）——功能性内容丢失；
-  // ② 分隔符渲染差异（net `---` vs sel `* * *`）、卡片占位符差异（功能性弱，可忽略）。
-  // → 维持 shadow，用干净 sel 作权威输出；待 extractor 补抓图片 URL 后再评估翻 primary
-  //   （逆转了 2026-08-29 一度翻 primary 的决定：当时仅凭单条短样本 100% 下判，多样本证伪）。
-  captureMode: 'shadow',
+  // 网络层 SSE 干净（fetch 拦截零乱码）。真机双轨多样本（6 条）验证：
+  //   纯文字内容完整（LCS diff 零正文丢失），差异仅 markdown 渲染（`---` vs `* * *`）、
+  //   Word 文档卡片占位符 `[(doc_common_card_1)]`、CRLF/LF 换行格式。
+  //   文档/图片附件 URL 不在网络文本中出现 → 属已知绕过坑（user 使用时避免触发）。
+  //   → 2026-08-29 二次确认翻 primary（§14.1 记录了一日三变的完整决策链路）。
+  captureMode: 'primary',
 };
 
 export class QianwenAdapter extends BaseWebChatAdapter {

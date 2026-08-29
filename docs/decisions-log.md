@@ -11,7 +11,7 @@
 |---|---|---|
 | deepseek / qwen / chatgpt | `primary` | Phase 1 起即 primary |
 | claude | `primary` | shadow → **2026-08-05 翻 primary**（三方认可：Claude / 翠花 / 用户） |
-| qianwen | `primary` | 2026-08-29 翻 primary（**暂 1 样本验证**：Q01 net==sel 100% 逐字符相等，见 step3-dual-track-new.json；**信度低于 §9 的 4-sample（2短2长跨chunk）标准，3 更样本待补，见 §14.1**） |
+| qianwen | `shadow` | 多样本（4+）双轨复测 **推翻了单样本 100% 的结论**：net 文本不完整——长回复 net 丢 ~284 字符的 OSS 图片 URL（sel 有 net 无），另有分隔符/卡片占位符渲染差异；相似度 78.9%~96.2%（见 §14.1）。维持 shadow，待 extractor 补抓图片 URL 后再评估翻 primary |
 | yuanbao | `shadow` | net 含 `[](@replace=0)` artifact，待 extractor strip 后再翻（见 §14） |
 | gemini | `shadow`（明确跳过） | Google 网络风控不确定性，不阻塞项目进程 |
 
@@ -202,3 +202,15 @@
   - 若未来 (a) Runtime 增加了预设对话模式的能力（如自动选"深度思考"），或 (b) 元宝把默认策略从"快速回答"改成"深度思考"，**必须重新跑此项验证**，不能默认"当初测过"。
   - 排查时若发现 yuanbao 输出含异常推理/思考类文本片段，应首先想到"可能进入了深度思考模式、type 守卫未拦截"，而不是从头排查协议端点。
 - **与 §3.1 "4012=截断"教训的对偶**：那次是"没验证却当成结论"；本次要避免的是"决定不验证被后人误读成验证过了"。本条留痕确保后人一看就知道"这个坑当初是有意跳过的、不是漏测的"。
+
+### 14.1 qianwen primary 决策被多样本证伪 → 撤回（2026-08-29 同日反转）
+
+- **事件经过**：2026-08-29 上午曾凭**单条短样本（Q01, ~200 字, net==sel 100%）**把 qianwen 翻 primary（`cc8cca6`）。Claude 按 §9 的 4-sample 标准提出质疑（单次完美匹配 ≠ 稳定可信），随后本机补齐多样本（实际 6 条 qianwen 记录，2 短 2 长 + 长回复跨 chunk）复测，**结论被证伪、决策撤回**：qianwen 维持 shadow（`captureMode:'shadow'` 已回退，未 push）。
+- **真机数据（data/step3-dual-track.json，6 条 qianwen）**：相似度 **88.1% / 88.7% / 95.7% / 96.2% / 92.6% / 78.9%**，无一条 100%。LCS diff 定位真实内容缺口：
+  - **图片 URL 被吞（关键缺陷）**：最长回复（sel 1614 字 / net 1330 字，Δ=-284）net 完全缺失一条阿里云 OSS 图片链接（`...oss.../page-00001.jpg?Expires=...&OSSAcessKeyId=...&Signatue=...`），sel（DOM）有、net（网络捕获）无。**翻 primary 后网络文本变权威输出，图片引用会被直接吃掉**——功能性内容丢失，非装饰性。
+  - 分隔符渲染差异：net `---` vs sel `* * *`（markdown 等价水平线，纯渲染差异，Δ≈-3，可忽略）。
+  - 卡片占位符差异：net `[(doc_common_card_1)]` vs sel 真实卡片标题（功能性弱）。
+- **结论**：qianwen 的网络捕获文本**不完整**（至少丢图片 URL），不具备翻 primary 的"网络文本可替代 DOM 作权威"前提。维持 shadow，用干净 sel。
+- **翻 primary 的前置条件（新增 blocker）**：`yuanbaoContentExtractor` 同级的 qianwen extractor 必须**补抓响应内联图片 URL**（或 primary 分支在后处理中回填图片引用），复测多样本 net 含图片 URL、相似度稳定 ≥99% 后，再走 §9 流程评估翻 primary。
+- **纪律印证（与 §9 同源）**：本条是 §9「claude 翻 primary 须 4 样本（2 短 2 长跨 chunk）」标准的直接回报——它拦下了一次"单样本 100% 就翻"的过度自信。再次确认原则：**单次完美匹配不构成稳定可信，跨长度/跨 chunk 的多样本才是门槛**。
+- **与 §3.1 的同构**：§3.1 是"没验证却当成结论"（假阳性）；本条是"凭单样本下了翻 primary 的结论、被多样本证伪后撤回"（假阴性及时纠偏）。两者共通教训 = **结论必须锚定足够样本量的真机数据，不能锚定单次巧合**。

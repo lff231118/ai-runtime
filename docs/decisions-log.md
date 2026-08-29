@@ -12,7 +12,7 @@
 | deepseek / qwen / chatgpt | `primary` | Phase 1 起即 primary |
 | claude | `primary` | shadow → **2026-08-05 翻 primary**（三方认可：Claude / 翠花 / 用户） |
 | qianwen | `primary` | 2026-08-29 经日内一次反转后确认翻 primary（多样本 6 条 = 2 短 + 2 中 + 2 长，最长 ~1600 字，纯文字内容完整；差异仅 markdown 水平线渲染 `---` vs `* * *` / 文档卡片 artifact / 换行格式；文档附件属已知绕过坑，见 §14.1） |
-| yuanbao | `shadow` | net 含 `[](@replace=0)` artifact，待 extractor strip 后再翻（见 §14） |
+| yuanbao | `primary` | 2026-08-29 翻 primary（7 样本 = 2 短 + 2 中 + 2 长 + 1 超长 1500 字；纯文字逐字符相等；`[](@replace=N)` 经 postProcess 7/7 零残留；长输出 UI 视频卡片不在文本流，见 §14.2） |
 | gemini | `shadow`（明确跳过） | Google 网络风控不确定性，不阻塞项目进程 |
 
 - **决策原则**：`captureMode` 显式写在各 provider 的 `CONFIG` 里；不设则回落全局默认 `shadow`（`BaseWebChatAdapter.ts`）。
@@ -232,3 +232,15 @@
   - 第二层→第三层："丢图片"归因错误——没看原始 diff 就把 Δ=-284 定性为"内容缺失"（**错**，应先 LCS 定位再下结论）。
   - **原则沉淀**：多样本发现低相似度时，下一步必须是 **LCS diff 定位具体差异字符**再定性，不能凭 Δ 字节数猜原因。
 - **⚠️ 状态成熟度提示（查阅 §1 表格时务必结合本条）**：qianwen 翻 primary 是 2026-08-29 日内经历**一次反转**（先翻 `cc8cca6` → 因误判"丢图片"撤回 `923d4fe` → 用户截图证伪后重翻 `9e3a1bc`）后确认的，判断较新、**非"从一开始就稳定"**。history 中保留这三次提交（未 squash）即该反转链路，供后人核查；本 §14.1 完整记录一日三变，勿将 §1 表格的 `primary` 误读为未经波折的结论。
+
+### 14.2 yuanbao primary 决策——7 样本双轨验证后确认翻 primary（2026-08-29）
+
+- **硬前置**：`1345f61` 已把 `stripArtifactReferenceTokens` 挂到 `YUANBAO_PROTOCOL.postProcess`（§14.1 二线兜底同一批次），`[](@replace=N)` 引用占位符在真实网络流中可被剔除——这是翻 primary 的必要前提，此前（§1 表格）维持 shadow 正是因此。
+- **评估方法（对标千问 §9，刻意覆盖长输出）**：真机双轨 7 条 yuanbao 样本（2 短 + 2 中 + 2 长 + 1 超长 1500 字）。覆盖长输出的直接动因：千问那次教训是 `QUESTION_BANK` 全是短输出、系统性避开文档卡片触发区间导致低估发生率；故本次强制含 600/800/1500 字长输出压测。
+- **三项判定（基于 `data/step3-dual-track.json` 真实数据，报告 `yuanbao-primary-eval-report.md`）**：
+  1. **`@replace` strip 生效**：7/7 样本 `netTextFull` 中 `@replace` 出现次数 = 0（对应 `1345f61` 已 merge 代码，可直接核对）。
+  2. **纯文字完整性**：剥离 markdown 格式标记后 net/sel **逐字符相等**（Y5/Y6/Y7 原始 sim 0.90/0.95/0.96 低分根因是 net 多保留 `**粗体`/`# 标题` 格式标记，非文字丢失；与千问行尾差异同类，属"非内容性差异"）。
+  3. **长输出无新 artifact**：真机发现 UI 层「相关视频」卡片（用户截图铁证），但 `"相关视频"` 在 netTextFull / selTextFull 各 = 0 次 → 视频卡片在聊天消息区域外 UI 渲染、不进文本流，翻 primary 后不会透出（与千问 `[(doc_common_card_1)]` 不同，后者嵌入回复文本流内）。
+- **结论**：元宝翻 primary 安全，已于 `review/yuanbao-primary` 分支（`4c9afe3`，待 merge 到 master）落地 `src/providers/yuanbao.ts: captureMode 'shadow'→'primary'`。
+- **⚠️ Claude 独立审核边界（本次明确）**：Claude 审的是**论证结构**而非原始数据——因 `data/*.json` 按决策记录为 gitignored，他无法独立复核 netTextFull/selTextFull 原始内容，判断建立在报告推理自洽 + 方法比千问那次更严谨上。这与前几轮能直接拉 GitHub commit diff 核对不同，该边界须在交接/无人跟进时特别标注，避免把"报告写得好"误当"数据已验证"。
+- **翻 primary 后行为变化**：输出从纯文本变为 markdown 格式文本（含 `**粗体`/`# 标题`），属信息量增加非丢失，与 deepseek/qwen/chatgpt 翻 primary 时一致；下游若不预期 markdown 需做 render 或 strip。

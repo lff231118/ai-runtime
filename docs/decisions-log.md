@@ -205,7 +205,10 @@
   - **`sendPrompt` 60s 修复**：代码确认 `:133`（`SEND_INPUT_WAIT_MS=60000`）+ 实证 claude/chatgpt `sendPrompt` 均 <1s 返回（输入框已存在、未触达 60s 上限）→ 修复就位 ✓，标准①达成。
   - **`openNewChat` 残留**：有效 session（claude/chatgpt）均未触发 30s；gemini 触发但 `sessionValid=false` → 真过期侧，不构成"有效 session 水合残留"证据。
   - **最终分流（对应标准③）**：有效 session 上的 `openNewChat` 30s 水合残留**未实锤** → 本风险记为「已知理论风险、同构于 #110 但未实锤、暂不处理（**裁定②不执行**）」，可真正收尾。
-  - **诚实边界（与 §14.2 同源）**：gemini 那条 `sessionValid=false` 存在两种读法——(a) 真过期/未登录（与 shadow provider 网络风控、最旧 session 一致，更可能）；(b) 慢水合 + `checkSessionValid` 在 5s 时误读为未登录，则 30s 即水合残留实锤。当前数据无法 100% 排除 (b)；若要彻底排除 gemini 歧义，需 re-login gemini 后复测（非 #110 代码缺陷，属独立维护项）。
+  - **诚实边界（与 §14.2 同源，三项限制须一并记入，避免后人过度信任）**：
+    - **gemini `sessionValid=false` 实为三种读法并列**（非两种）：(a) 真过期/未登录（与 shadow provider 网络风控、最旧 session 一致，更可能）；(b) 慢水合 + `checkSessionValid` 在 5s 时误读为未登录，则 30s 即 #110 同构水合残留实锤；(c) **沙箱出口 IP 本身触发了 gemini 风控**（与"真过期"日志表现无法区分）。当前数据无法 100% 排除 (b)/(c)；若要彻底排除 gemini 歧义，需带显示器真机 + re-login gemini 复测（非 #110 代码缺陷，属独立维护项）。
+    - **运行环境是沙箱而非"带显示器的真机"**：2026-08-29 复测由 WorkBuddy 在沙箱内以 `headless:false` + offscreen 跑出（确为真 headed 渲染、非纯 headless），但**沙箱网络环境与用户日常真机不同**——对 gemini 这类已记录风控敏感的 provider（曾撞 429 / ERR_CONNECTION_CLOSED、至今留 shadow 档位）尤其不可直接外推。
+    - **样本量 N=1**：每个 provider 仅跑一次。"水合慢"本身是**间歇性**现象（非每次都慢），单次样本只能证明"这一次没撞到"，不能证明"这个风险不会被撞到"——故本 § 结论保持「未实锤、暂不处理」而非"风险已排除"，措辞上的 hedge 即为此。
 
 - **状态**：`sendPrompt` 修复已合并（场景 B 已修复）；`openNewChat` 加固（裁定②）**经 2026-08-29 headed harness 真机复测、有效 session 未实锤、不执行**；`#110` 重验已完成（headed harness 自动跑 + JSON 落盘，agent 读 JSON 判定，无需人工贴报告）。gemini `sessionValid=false` 为独立事项（shadow provider 网络风控/会话过期），按需 re-login，不属 #110 代码缺陷。
 

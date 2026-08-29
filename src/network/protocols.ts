@@ -283,6 +283,22 @@ function qianwenContentExtractor(chunk: any): string | null {
   return null;
 }
 
+/**
+ * 统一剔除「文档/引用占位符」（网络文本里的 artifact 透出占位符，不携带正文内容）：
+ *   - 千问国内版文档卡片：[(doc_common_card_N)]（Word/PDF 附件透出的卡片引用，非图片）
+ *   - 腾讯元宝引用占位符：[ ]\(@replace=N\)（结尾透出，归一后 net/sel 逐字符相等）
+ * 作为 postProcess 单一收口，对所有 type 统一生效（与 chatgptCleanup 同一范式）。
+ * 仅删 token 本身，不做相邻换行替换 —— 占位符独占的空白行由下游 `\n{3,}`→`\n\n` 归一，
+ * 避免「inline 情形误插换行」；末尾 trim 与 chatgptCleanup 保持一致。
+ */
+export function stripArtifactReferenceTokens(text: string): string {
+  if (!text) return text;
+  return text
+    .replace(/\[\(doc_common_card_\d+\)\]|\[\]\(@replace=\d+\)/g, '')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
+
 export const QIANWEN_PROTOCOL: ProtocolConfig = {
   type: 'http-sse',
   host: 'chat2.qianwen.com',
@@ -292,6 +308,8 @@ export const QIANWEN_PROTOCOL: ProtocolConfig = {
   pathnamePattern: /^\/api\/v2\/chat$/,
   endMarker: /"status"\s*:\s*"complete"/,
   contentExtractor: qianwenContentExtractor,
+  // 提取后剔除文档卡片占位符 [(doc_common_card_N)]（primary 下裸奔透出）
+  postProcess: stripArtifactReferenceTokens,
   chunkMode: 'cumulative',
   requestBodyHasPrompt: true,
   encrypted: false,
@@ -318,6 +336,8 @@ export const YUANBAO_PROTOCOL: ProtocolConfig = {
   pathnamePattern: /^\/api\/chat\/[A-Za-z0-9]+$/, // conversationId 动态段
   endMarker: '[DONE]',
   contentExtractor: yuanbaoContentExtractor, // Risk③：替换原 contentFieldPath:'msg'
+  // 提取后剔除引用占位符 []\(\@replace=N\)（primary 下裸奔透出）
+  postProcess: stripArtifactReferenceTokens,
   chunkMode: 'delta',
   requestBodyHasPrompt: true,
   encrypted: false,

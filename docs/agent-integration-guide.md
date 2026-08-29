@@ -176,4 +176,20 @@ node "<AI Runtime 安装目录>/resources/app/dist/cli/index.js" run \
 
 > `/run` 的错误统一结构：`{ "ok": false, "code": "BROWSER_NOT_STARTED" | "SESSION_INVALID" | "RUN_FAILED", "message": "<可读错误>", "provider": "<name>" }`。调用方用 `ok` 字段判断是否成功，用 `code` 区分失败类型。
 
-> ⚠️ **已知局限（启发式，非结构化判定）**：`SESSION_INVALID` 是靠**错误文案正则**（`/Target page|context or browser has been closed|已关闭|login|登录/i`）命中分类的，不是靠错误类型 / 错误码本身。当前已知的「页面跳登录页 → target page 关闭」场景能命中；但若 Playwright 未来改了报错措辞、或出现另一种 session 失效但文案不同的错误，正则会静默匹配不上、退化成笼统的 `RUN_FAILED`，「假在线」问题可能在那种场景下悄悄复发。排查「assumed online 但实际不可用」时，第一时间想到这里（对应源码 `RuntimeHttpServer.ts` 的 `\run` handler）。
+> ⚠️ **已知局限（启发式，非结构化判定）**：`SESSION 校验` 是靠**错误文案正则**（`/Target page|context or browser has been closed|已关闭|login|登录/i`）命中分类的，不是靠错误类型 / 错误码本身。当前已知的「页面跳登录页 → target page 关闭」场景能命中；但若 Playwright 未来改了报错措辞、或出现另一种 session 失效但文案不同的错误，正则会静默匹配不上、退化成笼统的 `RUN_FAILED`，「假在线」问题可能在那种场景下悄悄复发。排查「assumed online 但实际不可用」时，第一时间想到这里（对应源码 `RuntimeHttpServer.ts` 的 `\run` handler）。
+
+## 9. 占位符防御：在调用侧要求「纯文字回复」（第一层）
+
+千问（primary）与元宝（primary / shadow）在回复里可能透出 **文档 / 图片卡片占位符**，会裸奔进网络捕获文本、污染纯文字对比：
+
+- 千问：`[(doc_common_card_N)]`（Word / PDF 文档卡片引用，非图片）
+- 元宝：`[](@replace=N)`（结尾引用占位符）
+
+两类占位符**不含正文内容**，且文档 / 图片附件 URL 本身不进网络文本 —— 一旦发生会让双轨相似度丢分（此前真机双轨已实测）。
+
+**两层防御（缺一不可）**：
+
+1. **第一层（调用侧，本指南职责）**：向 `{prompt}` 追加一句「请用纯文字回复，不要生成文档 / 图片 / 卡片附件」。能从源头避免 provider 产生卡片，也避免文档 / 图片占用回复主体 —— 最高信号、最干净的方案。
+2. **第二层（代码兜底）**：`src/network/protocols.ts` 的 `stripArtifactReferenceTokens` 作为 `QIANWEN_PROTOCOL` / `YUANBAO_PROTOCOL` 的 `postProcess`，对所有 type 统一剔除这两类占位符（仅删 token，相邻正文不损）。即使第一层漏掉，脏文本也会被收口。
+
+> 经验：属「绕过坑」而非代码缺陷 —— 用户 / 上游 Agent 使用时主动要求纯文字即可，无需为 churn。两层都到位后，这类占位符不会再影响验收。

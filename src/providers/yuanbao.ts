@@ -47,9 +47,13 @@ const CONFIG: ProviderConfig = {
   responseContainerSelector: '.hyc-content-md.hyc-content-md-done',
   loginUrl: 'https://yuanbao.tencent.com/',
   protocol: YUANBAO_PROTOCOL,
-  // 网络层实测为 HTTP SSE（正文通道），但 CP1252 乱码 + primary 路径未经真机双轨复测
-  // → 先 shadow，复测确认 decodeBodyBuffer 还原零乱码后再翻 primary。
-  captureMode: 'shadow',
+  // 网络层实测为 HTTP SSE（正文通道），decodeBodyBuffer 已统一还原 CP1252 乱码。
+  // 真机双轨多样本（7 条：2 短 + 2 中 + 2 长 + 1 超长 1500 字）验证（yuanbao-primary-eval-report.md）：
+  //   - `[](@replace=N)` 引用占位符经 postProcess.stripArtifactReferenceTokens 7/7 零残留；
+  //   - 纯文字内容完整：剥离 markdown 格式标记后 net/sel 逐字符相等（差异仅 **粗体 / # 标题 格式）；
+  //   - 长输出无新 artifact 透出：UI 层「相关视频」卡片不在 SSE 文本流 / DOM 选择器范围内。
+  //   → 2026-08-29 翻 primary（Claude 基于真实 diff 审核通过）。
+  captureMode: 'primary',
 };
 
 export class YuanbaoAdapter extends BaseWebChatAdapter {

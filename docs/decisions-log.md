@@ -11,7 +11,7 @@
 |---|---|---|
 | deepseek / qwen / chatgpt | `primary` | Phase 1 起即 primary |
 | claude | `primary` | shadow → **2026-08-05 翻 primary**（三方认可：Claude / 翠花 / 用户） |
-| qianwen | `primary` | 2026-08-29 翻 primary（net==sel 100% 逐字符相等，见 step3-dual-track-new.json） |
+| qianwen | `primary` | 2026-08-29 翻 primary（**暂 1 样本验证**：Q01 net==sel 100% 逐字符相等，见 step3-dual-track-new.json；**信度低于 §9 的 4-sample（2短2长跨chunk）标准，3 更样本待补，见 §14.1**） |
 | yuanbao | `shadow` | net 含 `[](@replace=0)` artifact，待 extractor strip 后再翻（见 §14） |
 | gemini | `shadow`（明确跳过） | Google 网络风控不确定性，不阻塞项目进程 |
 

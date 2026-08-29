@@ -40,6 +40,11 @@
  *   node_modules\.bin\tsx.cmd src\debug\test-dual-track.ts
  *   —— 设了 AIRUNTIME_PROMPT 时，promptType 记 "CUSTOM"，跳过题库洗牌。
  *   注：必须用 AIRUNTIME_PROMPT 而非 PROMPT——后者是 CMD 保留变量（控制提示符外观），设为中文会被吞掉。
+ *
+ * 累积写（重要）：输出 data/step3-dual-track.json 为**追加**而非覆盖。同一 provider
+ *   分多次运行（如为对齐 §9「4 样本」标准，多次 PROVIDERS=qianwen AIRUNTIME_PROMPT=...
+ *   跑不同长度 prompt）会自动汇聚多样本到同一文件；analyze 脚本按 provider 过滤读取。
+ *   证据文件 gitignored，累积不影响版本库。
  */
 import { type Browser, type BrowserContext, type Page } from 'playwright';
 import * as fs from 'node:fs';
@@ -428,9 +433,22 @@ async function main(): Promise<void> {
   await bm.close();
 
   fs.mkdirSync(path.dirname(OUT_JSON), { recursive: true });
-  fs.writeFileSync(OUT_JSON, JSON.stringify(records, null, 2));
+  // 累积写：读取已有记录（若存在）并追加本次记录，而非覆盖。
+  // 目的：支持「同一 provider 多次运行累积多样本」——如 qianwen 翻 primary 需对齐 §9 的
+  // 4 样本（2短2长跨chunk）标准，用户分多次 PROVIDERS=qianwen AIRUNTIME_PROMPT=... 跑，
+  // 证据自然汇聚到同一文件；analyze 脚本按 provider 过滤读取。证据文件 gitignored，无版本库影响。
+  let prev: Step3Record[] = [];
+  try {
+    const raw = fs.readFileSync(OUT_JSON, 'utf8');
+    const parsed = JSON.parse(raw);
+    if (Array.isArray(parsed)) prev = parsed as Step3Record[];
+  } catch {
+    /* 文件不存在或受损：从头累积 */
+  }
+  const all = [...prev, ...records];
+  fs.writeFileSync(OUT_JSON, JSON.stringify(all, null, 2));
   printSummary(records);
-  console.log(`\n[step3] JSON 已写出: ${OUT_JSON}`);
+  console.log(`\n[step3] JSON 已追加写出（本次 ${records.length} 条，累计 ${all.length} 条）: ${OUT_JSON}`);
 }
 
 main().catch((e) => {

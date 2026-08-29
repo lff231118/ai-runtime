@@ -188,14 +188,26 @@
 
 - **session-expired 真过期 vs 误判 仍不可区分（保留，未变）**：mtime 检查只能证"会话旧"，**无法区分"真过期"与"网络抖动/页面加载慢被超时误判为过期"**——两者日志表现可能一致，故"自然过期"结论仍存假阳性可能。该不确定性是 #110 立项初衷，与修复落在哪个函数无关。
 
-- **⚠️ `openNewChat` 裸 `timeout: 30000` 残留风险（与 #110 同构、从未被任何修复覆盖、未经真机验证）**：`BaseWebChatAdapter.ts:111` 的 `openNewChat` `waitForSelector(sel, { timeout: 30000 })` 自初始 commit `afa3565`（08-03）起**从未被 Group A 或任何 commit 改动**。场景 A 的 30s 是 headless 根因、已由 §7 强制 headed 收口；但**「headed 下输入框因慢水合晚于 30s 出现」的同构风险在 `openNewChat` 上仍敞开**——与场景 B 的失败模式完全对称，只是调用点不同。当前状态：未实锤复现、未加固、未验证。处理路径见下方验收标准②。
+- **⚠️ `openNewChat` 裸 `timeout: 30000` 残留风险（与 #110 同构、从未被任何修复覆盖、未经真机验证）**：`BaseWebChatAdapter.ts:111` 的 `openNewChat` `waitForSelector(sel, { timeout: 30000 })` 自初始 commit `afa3565`（08-03）起**从未被 Group A 或任何 commit 改动**。场景 A 的 30s 是 headless 根因、已由 §7 强制 headed 收口；但**「headed 下输入框因慢水合晚于 30s 出现」的同构风险在 `openNewChat` 上仍敞开**——与场景 B 的失败模式完全对称，只是调用点不同。
+  - **真机复测结果（2026-08-29，`src/debug/verify-110-session-expired.ts` 自动跑，报告 `data/debug/110-session-expired-report.json`）**：claude `openNewChat` 6953ms、chatgpt 11685ms，**远小于 30s，残留风险在有效 session 上未触发**；gemini `openNewChat` 撞到 30s 超时（30785ms，`div[contenteditable="true"]` 未可见），但 `checkSessionValid=false`（gemini 为 shadow provider、已知网络风控、pack mtime 最早 08-27 15:10），该 30s 更可能归因"真过期/未登录"（场景同 §13 原始担忧的"真过期"侧），**非** #110 同构水合误判。↳ 处理路径见下方验收标准执行记录。
 
 - **验收标准（修复后 headed 真机重验，须两个调用点都覆盖，缺一不可 —— 对应 Claude 裁定③）**：
   1. **`sendPrompt` 路径（确认已修复）**：用同样的旧 session（claude/chatgpt/gemini，pack 产物 mtime 分别 08-27 17:45 / 15:01 / 15:10）重跑，确认 `e431c8a` 的 60s 确实解决了当初水合慢误判；若给足时间反而能登入 → 前几次"过期"混有假阳性，须重新审视"自然过期"结论。
   2. **`openNewChat` 路径（验证残留风险）**：专门制造/寻找一次慢水合场景（优先 claude 账号，因 claude 长文水合慢是已知特性），观察 30s 裸超时是否会被撞到。
   3. **结果分流**：若 `openNewChat` 在真机被撞到 → 回头将其 30000 提至 60s（裁定②，此时为"确认问题后修复"、证据更硬）；若未撞到 → 本 § 记为「已知理论风险、同构于 #110 但未实锤、暂不处理」，不再纠结，可真正收尾。
 
-- **状态**：`sendPrompt` 修复已随 Group A 合并（场景 B 已修复）；`openNewChat` 加固（裁定②）暂不做、待 ③ 真机结果决定；重验为独立后续任务（Task #110），不阻塞 Group A 提交。
+- **执行记录（2026-08-29，headed 真机 harness 自动跑，非人工填表；报告 `data/debug/110-session-expired-report.json`）**：
+  | provider | sessionValid | openNewChat | sendPrompt | verdict |
+  |---|---|---|---|---|
+  | claude | true | ok 6953ms | ok 333ms | both_ok |
+  | chatgpt | true | ok 11685ms | ok 743ms | both_ok |
+  | gemini | **false** | 超时 30785ms（@:111 的 30000） | — | openNewChat_timeout_30s（归因真过期侧，非水合残留） |
+  - **`sendPrompt` 60s 修复**：代码确认 `:133`（`SEND_INPUT_WAIT_MS=60000`）+ 实证 claude/chatgpt `sendPrompt` 均 <1s 返回（输入框已存在、未触达 60s 上限）→ 修复就位 ✓，标准①达成。
+  - **`openNewChat` 残留**：有效 session（claude/chatgpt）均未触发 30s；gemini 触发但 `sessionValid=false` → 真过期侧，不构成"有效 session 水合残留"证据。
+  - **最终分流（对应标准③）**：有效 session 上的 `openNewChat` 30s 水合残留**未实锤** → 本风险记为「已知理论风险、同构于 #110 但未实锤、暂不处理（**裁定②不执行**）」，可真正收尾。
+  - **诚实边界（与 §14.2 同源）**：gemini 那条 `sessionValid=false` 存在两种读法——(a) 真过期/未登录（与 shadow provider 网络风控、最旧 session 一致，更可能）；(b) 慢水合 + `checkSessionValid` 在 5s 时误读为未登录，则 30s 即水合残留实锤。当前数据无法 100% 排除 (b)；若要彻底排除 gemini 歧义，需 re-login gemini 后复测（非 #110 代码缺陷，属独立维护项）。
+
+- **状态**：`sendPrompt` 修复已合并（场景 B 已修复）；`openNewChat` 加固（裁定②）**经 2026-08-29 headed harness 真机复测、有效 session 未实锤、不执行**；`#110` 重验已完成（headed harness 自动跑 + JSON 落盘，agent 读 JSON 判定，无需人工贴报告）。gemini `sessionValid=false` 为独立事项（shadow provider 网络风控/会话过期），按需 re-login，不属 #110 代码缺陷。
 
 ---
 

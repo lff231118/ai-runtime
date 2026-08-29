@@ -6,39 +6,191 @@
     <title>AI Runtime · 控制台</title>
     <style>
       :root {
-        color-scheme: light dark;
+        color-scheme: dark;
+        /* 暗紫主题（参考 OpenSquilla） */
+        --bg-0: #140d20;
+        --bg-1: #1a1228;
+        --bg-2: #221834;
+        --surface: rgba(45, 38, 71, 0.55);
+        --surface-2: rgba(38, 32, 58, 0.72);
+        --border: rgba(138, 123, 191, 0.18);
+        --border-strong: rgba(138, 123, 191, 0.38);
+        --text: #ede8f7;
+        --text-muted: #a89bcf;
+        --text-weak: #6f6391;
+        --accent: #e91e8c;
+        --accent-2: #c2185b;
+        --accent-soft: rgba(233, 30, 140, 0.16);
+        --ok: #3ddc84;
+        --bad: #ff5c5c;
+        --warn: #ffc107;
+      }
+      * {
+        box-sizing: border-box;
+      }
+      html,
+      body {
+        height: 100%;
+        margin: 0;
       }
       body {
-        margin: 0;
         font-family: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue",
           "PingFang SC", "Microsoft YaHei", sans-serif;
-        background: #0f1115;
-        color: #e6e6e6;
+        color: var(--text);
+        background: radial-gradient(circle at 18% 0%, #2a1f42 0%, #1a1228 52%, #120b1d 100%);
+        background-attachment: fixed;
+        overflow: hidden;
       }
-      .card {
-        background: rgba(255, 255, 255, 0.04);
-        border: 1px solid rgba(255, 255, 255, 0.08);
-        border-radius: 16px;
-        padding: 24px 28px;
-        max-width: 1240px;
-        width: calc(100% - 48px);
-        margin: 24px auto;
-        box-shadow: 0 20px 60px rgba(0, 0, 0, 0.4);
+      .app {
+        display: flex;
+        height: 100vh;
       }
-      .topbar {
+
+      /* ---------- 侧边栏 ---------- */
+      .sidebar {
+        flex: 0 0 236px;
+        width: 236px;
+        display: flex;
+        flex-direction: column;
+        background: rgba(20, 13, 32, 0.72);
+        border-right: 1px solid var(--border);
+        backdrop-filter: blur(8px);
+        padding: 20px 14px;
+      }
+      .brand {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        padding: 4px 8px 18px;
+        font-weight: 700;
+        font-size: 17px;
+        letter-spacing: 0.02em;
+      }
+      .brand .logo-dot {
+        width: 22px;
+        height: 22px;
+        border-radius: 7px;
+        background: linear-gradient(135deg, var(--accent), var(--accent-2));
+        box-shadow: 0 0 14px rgba(233, 30, 140, 0.55);
+        flex: 0 0 auto;
+      }
+      .brand small {
+        display: block;
+        font-size: 11px;
+        font-weight: 500;
+        color: var(--text-weak);
+        letter-spacing: 0.06em;
+      }
+      .nav {
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+        margin-top: 4px;
+      }
+      .nav-btn {
+        display: flex;
+        align-items: center;
+        gap: 11px;
+        width: 100%;
+        text-align: left;
+        background: transparent;
+        color: var(--text-muted);
+        border: 1px solid transparent;
+        border-radius: 11px;
+        padding: 11px 13px;
+        font-size: 14px;
+        font-weight: 500;
+        cursor: pointer;
+        transition: background 0.15s, color 0.15s, border-color 0.15s;
+      }
+      .nav-btn:hover {
+        background: rgba(138, 123, 191, 0.1);
+        color: var(--text);
+      }
+      .nav-btn.active {
+        background: linear-gradient(135deg, var(--accent-soft), rgba(138, 123, 191, 0.12));
+        border-color: var(--border-strong);
+        color: #fff;
+      }
+      .nav-btn .nav-ico {
+        width: 18px;
+        height: 18px;
+        flex: 0 0 auto;
+        opacity: 0.9;
+      }
+      .sidebar-foot {
+        margin-top: auto;
+        padding: 14px 12px 4px;
+        border-top: 1px solid var(--border);
+      }
+      .sidebar-foot .row {
+        padding: 0;
+      }
+      .sidebar-foot #ping-btn {
+        margin-top: 10px;
+        width: 100%;
+      }
+
+      /* ---------- 主区 ---------- */
+      .main {
+        flex: 1 1 auto;
+        display: flex;
+        flex-direction: column;
+        min-width: 0;
+      }
+      .page-header {
         display: flex;
         align-items: center;
         gap: 14px;
-        flex-wrap: wrap;
-        border-bottom: 1px solid rgba(255, 255, 255, 0.08);
-        padding-bottom: 14px;
+        padding: 20px 32px 16px;
+        border-bottom: 1px solid var(--border);
       }
-      h1 {
-        font-size: 18px;
+      .page-header h1 {
         margin: 0;
-        font-weight: 600;
+        font-size: 20px;
+        font-weight: 700;
         letter-spacing: 0.02em;
+      }
+      .page-header .page-sub {
+        color: var(--text-weak);
+        font-size: 13px;
+      }
+      .page-wrap {
         flex: 1 1 auto;
+        overflow-y: auto;
+        padding: 26px 32px 40px;
+      }
+      .page {
+        display: none;
+        max-width: 920px;
+      }
+      .page.active {
+        display: block;
+        animation: fade 0.18s ease;
+      }
+      @keyframes fade {
+        from { opacity: 0; transform: translateY(4px); }
+        to { opacity: 1; transform: none; }
+      }
+
+      .panel {
+        background: var(--surface);
+        border: 1px solid var(--border);
+        border-radius: 16px;
+        padding: 22px 26px;
+        margin-bottom: 20px;
+        box-shadow: 0 18px 50px rgba(0, 0, 0, 0.35);
+      }
+      .section-title {
+        font-size: 15px;
+        margin: 0 0 12px;
+        font-weight: 600;
+        color: var(--text);
+      }
+      .section-title.sub {
+        font-size: 13px;
+        margin: 18px 0 8px;
+        color: var(--text-muted);
       }
       .row {
         display: flex;
@@ -47,156 +199,188 @@
         padding: 8px 0;
         font-size: 14px;
       }
+      .muted {
+        color: var(--text-muted);
+        font-size: 12px;
+      }
       .dot {
         width: 10px;
         height: 10px;
         border-radius: 50%;
-        background: #888;
+        background: #6f6391;
         flex: 0 0 auto;
       }
       .dot.ok {
-        background: #3ddc84;
-        box-shadow: 0 0 8px #3ddc84;
+        background: var(--ok);
+        box-shadow: 0 0 8px var(--ok);
       }
       .dot.bad {
-        background: #ff5c5c;
-        box-shadow: 0 0 8px #ff5c5c;
+        background: var(--bad);
+        box-shadow: 0 0 8px var(--bad);
       }
-      .muted {
-        color: #9aa0a6;
-        font-size: 12px;
-      }
+
+      /* ---------- 按钮 ---------- */
       button {
-        background: #1f6feb;
+        background: linear-gradient(135deg, var(--accent), var(--accent-2));
         color: #fff;
         border: 0;
-        border-radius: 8px;
-        padding: 8px 16px;
+        border-radius: 9px;
+        padding: 9px 18px;
         font-size: 13px;
+        font-weight: 600;
         cursor: pointer;
+        transition: filter 0.15s, opacity 0.15s, transform 0.05s;
       }
       button:hover {
-        background: #388bfd;
+        filter: brightness(1.08);
+      }
+      button:active {
+        transform: translateY(1px);
       }
       button:disabled {
-        opacity: 0.45;
+        opacity: 0.4;
         cursor: not-allowed;
+        filter: none;
+      }
+      .btn {
+        background: rgba(138, 123, 191, 0.14);
+        color: var(--text);
+        border: 1px solid var(--border-strong);
+        font-weight: 500;
+      }
+      .btn:hover:not(:disabled) {
+        background: rgba(138, 123, 191, 0.24);
+        filter: none;
+      }
+      .btn.muted {
+        color: var(--text-muted);
+      }
+      .btn.ok {
+        border-color: rgba(61, 220, 132, 0.5);
+        color: var(--ok);
+      }
+      .btn.bad {
+        border-color: rgba(255, 92, 92, 0.5);
+        color: var(--bad);
       }
       #stop-btn:not(:disabled) {
-        background: #b3261e;
+        background: linear-gradient(135deg, #e0463c, #b3261e);
       }
       #stop-btn:not(:disabled):hover {
-        background: #d33a32;
+        filter: brightness(1.08);
+      }
+      #restart-browser-btn:not(:disabled) {
+        background: linear-gradient(135deg, #d98a1e, #b3661e);
       }
       label.row {
         font-size: 13px;
-        color: #c7ccd1;
+        color: var(--text-muted);
         cursor: pointer;
       }
-      .section-title {
-        font-size: 14px;
-        margin: 18px 0 6px;
-        font-weight: 600;
-        color: #c7ccd1;
-      }
-      .provider-list {
-        display: flex;
-        flex-direction: column;
-        gap: 2px;
-      }
+
+      /* ---------- 设置面板 ---------- */
       .set-input {
         flex: 1;
-        background: #0a0c10;
-        border: 1px solid rgba(255, 255, 255, 0.12);
-        border-radius: 6px;
-        color: #e6e6e6;
-        padding: 5px 8px;
+        background: rgba(10, 8, 18, 0.6);
+        border: 1px solid var(--border-strong);
+        border-radius: 8px;
+        color: var(--text);
+        padding: 7px 10px;
         font-size: 12px;
         font-family: "SF Mono", "Cascadia Code", Consolas, "Courier New", monospace;
       }
       .set-input:focus {
         outline: none;
-        border-color: #1f6feb;
+        border-color: var(--accent);
+        box-shadow: 0 0 0 3px var(--accent-soft);
       }
-      #save-settings-btn:not(:disabled) {
-        background: #1f6feb;
+
+      /* ---------- 在线状态：provider 卡片 ---------- */
+      .provider-list {
+        display: flex;
+        flex-direction: column;
+        gap: 14px;
       }
-      #restart-browser-btn:not(:disabled) {
-        background: #b3661e;
+      .provider-card {
+        background: var(--surface-2);
+        border: 1px solid var(--border);
+        border-radius: 14px;
+        padding: 16px 18px;
+        display: flex;
+        flex-direction: column;
+        gap: 12px;
+        transition: border-color 0.15s;
       }
-      .stream-badge {
+      .provider-card:hover {
+        border-color: var(--border-strong);
+      }
+      .provider-head {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+      }
+      .provider-head .pname {
+        font-size: 15px;
+        font-weight: 600;
+      }
+      .provider-head .pstatus {
         font-size: 12px;
-        padding: 2px 8px;
-        border-radius: 6px;
-        margin-top: 10px;
+        color: var(--text-muted);
       }
-      .stream-badge.hidden {
-        display: none;
+      .provider-actions {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px;
       }
-      .stream-badge.reconnecting {
-        background: rgba(255, 193, 7, 0.15);
-        color: #ffc107;
-      }
-      /* ---- 三栏布局 ---- */
-      .columns {
-        display: grid;
-        grid-template-columns: 1fr 1fr 1.15fr;
-        gap: 24px;
-        margin-top: 18px;
-      }
-      .col {
-        min-width: 0;
-        background: rgba(255, 255, 255, 0.02);
-        border: 1px solid rgba(255, 255, 255, 0.06);
-        border-radius: 12px;
-        padding: 14px 16px;
-      }
-      .col .section-title:first-child {
-        margin-top: 0;
-      }
-      /* 只读 captureMode 徽标（在线状态栏，区别于设置面板的可编辑下拉） */
+      /* 只读 captureMode 徽标（区别于设置面板下拉） */
       .cap-badge {
         font-size: 11px;
-        color: #9aa0a6;
-        background: rgba(255, 255, 255, 0.06);
-        border: 1px solid rgba(255, 255, 255, 0.1);
+        color: var(--text-muted);
+        background: rgba(138, 123, 191, 0.14);
+        border: 1px solid var(--border);
         border-radius: 10px;
-        padding: 1px 8px;
+        padding: 2px 9px;
         margin-left: auto;
       }
-      /* 操作日志栏：分类 chips + 服务日志流 */
+
+      /* ---------- 操作日志 ---------- */
       .log-chips {
         display: flex;
         flex-wrap: wrap;
-        gap: 6px;
-        margin: 6px 0 8px;
+        gap: 7px;
+        margin: 0 0 12px;
       }
       .log-chips .log-chip-btn {
         margin: 0;
-        background: rgba(255, 255, 255, 0.06);
-        border: 1px solid rgba(255, 255, 255, 0.12);
-        color: #c7ccd1;
+        background: rgba(138, 123, 191, 0.14);
+        border: 1px solid var(--border);
+        color: var(--text-muted);
         border-radius: 14px;
-        padding: 3px 10px;
+        padding: 4px 12px;
         font-size: 12px;
         cursor: pointer;
+        transition: background 0.15s, color 0.15s;
+      }
+      .log-chips .log-chip-btn:hover {
+        background: rgba(138, 123, 191, 0.24);
+        color: var(--text);
       }
       .log-chips .log-chip-btn.active {
-        background: #1f6feb;
-        border-color: #1f6feb;
+        background: linear-gradient(135deg, var(--accent), var(--accent-2));
+        border-color: transparent;
         color: #fff;
       }
       .server-log {
-        max-height: 360px;
+        max-height: 460px;
         overflow-y: auto;
-        background: #0a0c10;
-        border: 1px solid rgba(255, 255, 255, 0.08);
-        border-radius: 8px;
-        padding: 8px 10px;
+        background: rgba(10, 8, 18, 0.6);
+        border: 1px solid var(--border);
+        border-radius: 10px;
+        padding: 10px 12px;
         font-family: "SF Mono", "Cascadia Code", Consolas, "Courier New", monospace;
         font-size: 11.5px;
         line-height: 1.6;
-        color: #c7ccd1;
+        color: var(--text-muted);
       }
       .server-log div {
         display: flex;
@@ -205,7 +389,7 @@
         margin: 1px 0;
       }
       .log-ts {
-        color: #6b7280;
+        color: var(--text-weak);
         flex: 0 0 auto;
       }
       .log-line {
@@ -219,86 +403,141 @@
         font-size: 10.5px;
         line-height: 1.5;
       }
-      .log-chip.call { background: rgba(31, 111, 235, 0.22); color: #7ab4ff; }
+      .log-chip.call { background: rgba(233, 30, 140, 0.22); color: #ff8ec8; }
       .log-chip.login { background: rgba(61, 220, 132, 0.22); color: #5be39a; }
-      .log-chip.system { background: rgba(255, 255, 255, 0.1); color: #c7ccd1; }
+      .log-chip.system { background: rgba(138, 123, 191, 0.22); color: #c7bce8; }
       .log-chip.detail { background: rgba(167, 139, 250, 0.22); color: #c4b5fd; }
       .log-chip.error { background: rgba(255, 92, 92, 0.22); color: #ff8585; }
-      .log-chip.other { background: rgba(255, 255, 255, 0.08); color: #9aa0a6; }
+      .log-chip.other { background: rgba(138, 123, 191, 0.12); color: var(--text-muted); }
       .log-chip.local { background: rgba(255, 193, 7, 0.2); color: #ffd479; }
+
+      .stream-badge {
+        font-size: 12px;
+        padding: 3px 10px;
+        border-radius: 8px;
+        display: inline-block;
+      }
+      .stream-badge.hidden {
+        display: none;
+      }
+      .stream-badge.reconnecting {
+        background: rgba(255, 193, 7, 0.15);
+        color: var(--warn);
+      }
     </style>
   </head>
   <body>
-    <div class="card">
-      <div class="topbar">
-        <h1>AI Runtime · 控制台</h1>
-        <div class="row" style="padding: 0">
-          <span id="core-dot" class="dot"></span>
-          <span id="core-text">正在连接 Core 服务…</span>
+    <div class="app">
+      <!-- 侧边导航 -->
+      <aside class="sidebar">
+        <div class="brand">
+          <span class="logo-dot"></span>
+          <span>AI Runtime<small>控制台</small></span>
         </div>
-        <div id="core-detail" class="muted"></div>
-        <button id="ping-btn">重新检测</button>
-        <div id="stream-badge" class="stream-badge hidden"></div>
-      </div>
-
-      <div class="columns">
-        <!-- 状态栏 -->
-        <div class="col">
-          <h2 class="section-title">浏览器控制</h2>
-          <div id="browser-state" class="muted">浏览器未启动</div>
+        <nav class="nav">
+          <button class="nav-btn active" data-page="console">
+            <svg class="nav-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>
+            控制台
+          </button>
+          <button class="nav-btn" data-page="online">
+            <svg class="nav-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>
+            在线状态
+          </button>
+          <button class="nav-btn" data-page="logs">
+            <svg class="nav-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 5h16M4 12h16M4 19h10"/></svg>
+            操作日志
+          </button>
+          <button class="nav-btn" data-page="settings">
+            <svg class="nav-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.6 1.6 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.6 1.6 0 0 0-2.7 1.1V21a2 2 0 1 1-4 0v-.1A1.6 1.6 0 0 0 7 19.4a1.6 1.6 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.6 1.6 0 0 0-1.1-2.7H1a2 2 0 1 1 0-4h.1A1.6 1.6 0 0 0 2.6 7a1.6 1.6 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1A1.6 1.6 0 0 0 7 2.6h.1A1.6 1.6 0 0 0 8.4 1a2 2 0 1 1 4 0v.1A1.6 1.6 0 0 0 17 2.6a1.6 1.6 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.6 1.6 0 0 0-.3 1.8V7a1.6 1.6 0 0 0 1.4 1.6H23a2 2 0 1 1 0 4h-.1a1.6 1.6 0 0 0-1.5 1.4z"/></svg>
+            设置
+          </button>
+        </nav>
+        <div class="sidebar-foot">
           <div class="row" style="gap: 10px">
-            <button id="start-btn">启动</button>
-            <button id="stop-btn" disabled>停止</button>
+            <span id="core-dot" class="dot"></span>
+            <span id="core-text">正在连接 Core 服务…</span>
           </div>
-          <label class="row" style="gap: 8px">
-            <input type="checkbox" id="offscreen-toggle" checked />
-            <span>屏幕外启动（真实 headed，窗口移出屏幕）</span>
-          </label>
-
-          <h2 class="section-title">设置</h2>
-          <div id="settings-status" class="muted" style="min-height: 16px"></div>
-          <div class="settings-group">
-            <label class="row" style="gap: 8px">
-              <span style="width: 92px">代理</span>
-              <input type="text" id="set-proxy" class="set-input" placeholder="http://127.0.0.1:7897（改后需重启）" />
-              <span id="set-proxy-source" class="muted"></span>
-            </label>
-            <label class="row" style="gap: 8px">
-              <span style="width: 92px">代理绕过</span>
-              <input type="text" id="set-proxy-bypass" class="set-input" placeholder="localhost,127.0.0.1,*.local" />
-              <span id="set-bypass-source" class="muted"></span>
-            </label>
-            <label class="row" style="gap: 8px">
-              <span style="width: 92px">调试日志</span>
-              <input type="checkbox" id="set-debug" />
-              <span id="set-debug-source" class="muted"></span>
-            </label>
-          </div>
-          <div class="section-title" style="font-size: 13px; margin: 10px 0 4px">捕获模式（每 provider）</div>
-          <div id="capture-mode-list" class="provider-list"></div>
-          <div class="row" style="gap: 10px; margin-top: 4px">
-            <button id="save-settings-btn">保存设置</button>
-            <button id="restart-browser-btn" disabled>重启浏览器（应用代理）</button>
-          </div>
-          <div class="muted" style="font-size: 11px; margin-top: 4px">
-            说明：捕获模式/调试日志保存后立即生效；代理保存后需点「重启浏览器」才生效。
-          </div>
-
-          </div>
-
-        <!-- 在线状态栏 -->
-        <div class="col">
-          <h2 class="section-title">在线状态</h2>
-          <div id="provider-list" class="provider-list"></div>
+          <div id="core-detail" class="muted"></div>
+          <button id="ping-btn">重新检测</button>
+          <div id="stream-badge" class="stream-badge hidden"></div>
         </div>
+      </aside>
 
-        <!-- 操作日志栏 -->
-        <div class="col">
-          <h2 class="section-title">操作日志</h2>
-          <div id="log-chips" class="log-chips"></div>
-          <div id="server-log" class="server-log"></div>
+      <!-- 主区 -->
+      <main class="main">
+        <header class="page-header">
+          <h1 id="page-title">控制台</h1>
+          <span class="page-sub">Browser Runtime · 统一封装 AI Web 为可执行节点</span>
+        </header>
+        <div class="page-wrap">
+          <!-- 控制台 -->
+          <section class="page active" id="page-console">
+            <div class="panel">
+              <h2 class="section-title">浏览器控制</h2>
+              <div id="browser-state" class="muted">浏览器未启动</div>
+              <div class="row" style="gap: 10px">
+                <button id="start-btn">启动</button>
+                <button id="stop-btn" disabled>停止</button>
+              </div>
+              <label class="row" style="gap: 8px; margin-top: 6px">
+                <input type="checkbox" id="offscreen-toggle" checked />
+                <span>屏幕外启动（真实 headed，窗口移出屏幕）</span>
+              </label>
+            </div>
+          </section>
+
+          <!-- 在线状态 -->
+          <section class="page" id="page-online">
+            <div class="panel">
+              <h2 class="section-title">在线状态</h2>
+              <div id="provider-list" class="provider-list"></div>
+            </div>
+          </section>
+
+          <!-- 操作日志 -->
+          <section class="page" id="page-logs">
+            <div class="panel">
+              <h2 class="section-title">操作日志</h2>
+              <div id="log-chips" class="log-chips"></div>
+              <div id="server-log" class="server-log"></div>
+            </div>
+          </section>
+
+          <!-- 设置 -->
+          <section class="page" id="page-settings">
+            <div class="panel">
+              <div id="settings-status" class="muted" style="min-height: 16px; margin-bottom: 8px"></div>
+              <h2 class="section-title">代理设置</h2>
+              <div class="settings-group">
+                <label class="row" style="gap: 8px">
+                  <span style="width: 92px; flex: 0 0 auto">代理</span>
+                  <input type="text" id="set-proxy" class="set-input" placeholder="http://127.0.0.1:7897（改后需重启）" />
+                  <span id="set-proxy-source" class="muted"></span>
+                </label>
+                <label class="row" style="gap: 8px">
+                  <span style="width: 92px; flex: 0 0 auto">代理绕过</span>
+                  <input type="text" id="set-proxy-bypass" class="set-input" placeholder="localhost,127.0.0.1,*.local" />
+                  <span id="set-bypass-source" class="muted"></span>
+                </label>
+                <label class="row" style="gap: 8px">
+                  <span style="width: 92px; flex: 0 0 auto">调试日志</span>
+                  <input type="checkbox" id="set-debug" />
+                  <span id="set-debug-source" class="muted"></span>
+                </label>
+              </div>
+              <div class="section-title sub">捕获模式（每 provider）</div>
+              <div id="capture-mode-list" class="provider-list"></div>
+              <div class="row" style="gap: 10px; margin-top: 8px">
+                <button id="save-settings-btn">保存设置</button>
+                <button id="restart-browser-btn" disabled>重启浏览器（应用代理）</button>
+              </div>
+              <div class="muted" style="font-size: 11px; margin-top: 8px">
+                说明：捕获模式/调试日志保存后立即生效；代理保存后需点「重启浏览器」才生效。
+              </div>
+            </div>
+          </section>
         </div>
-      </div>
+      </main>
     </div>
     <script src="./renderer.js"></script>
   </body>

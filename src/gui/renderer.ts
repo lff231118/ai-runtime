@@ -117,18 +117,34 @@ function scheduleRender(snapshot: SnapshotMessage): void {
 function renderProviders(snapshot: SnapshotMessage): void {
   providerList.replaceChildren();
   for (const p of snapshot.providers) {
-    const row = document.createElement('div');
-    row.className = 'row';
+    const card = document.createElement('div');
+    card.className = 'provider-card';
+
+    // 头部：状态点 + 名称 + 状态文字 + 只读捕获模式徽标
+    const head = document.createElement('div');
+    head.className = 'provider-head';
     const d = document.createElement('span');
     d.className = `dot ${STATUS_DOT[p.status]}`.trim();
     const name = document.createElement('span');
+    name.className = 'pname';
     name.textContent = p.name;
     const st = document.createElement('span');
-    st.className = 'muted';
+    st.className = 'pstatus';
     st.textContent = STATUS_LABEL[p.status];
-    row.append(d, name, st);
 
-    // Step 4：每 provider 登录/重登 + 「我已登完·保存」按钮；状态由 SSE loginStatus 驱动。
+    // 只读 captureMode 徽标（来自快照，无下拉；与设置面板的可编辑下拉区分）
+    const cap = captureModeMap[p.name];
+    const capBadge = document.createElement('span');
+    capBadge.className = 'cap-badge';
+    capBadge.textContent = cap ? CAP_MODE_LABELS[cap.value] ?? cap.value : 'shadow';
+
+    head.append(d, name, st, capBadge);
+
+    // 操作按钮区（登录 / 我已登完·保存 / 刷新登录态）
+    const actions = document.createElement('div');
+    actions.className = 'provider-actions';
+
+    // Step 4：每 provider 登录/重登；状态由 SSE loginStatus 驱动。
     const ls = loginStatusMap[p.name] ?? 'idle';
     const loginBtn = document.createElement('button');
     loginBtn.className = 'btn';
@@ -157,14 +173,9 @@ function renderProviders(snapshot: SnapshotMessage): void {
     refreshBtn.textContent = '刷新登录态';
     refreshBtn.addEventListener('click', () => void refreshProvider(p.name));
 
-    // 只读 captureMode 徽标（来自快照，无下拉；与设置面板的可编辑下拉区分）
-    const cap = captureModeMap[p.name];
-    const capBadge = document.createElement('span');
-    capBadge.className = 'cap-badge';
-    capBadge.textContent = cap ? CAP_MODE_LABELS[cap.value] ?? cap.value : 'shadow';
-
-    row.append(loginBtn, confirmBtn, refreshBtn, capBadge);
-    providerList.append(row);
+    actions.append(loginBtn, confirmBtn, refreshBtn);
+    card.append(head, actions);
+    providerList.append(card);
   }
 }
 
@@ -622,3 +633,29 @@ api.pingCore();
 
 // 通道生命周期：窗口销毁前显式关闭 SSE，杜绝孤儿。
 window.addEventListener('beforeunload', () => closeStream());
+
+// ---- 侧边导航：页面切换（控制台 / 在线状态 / 操作日志 / 设置 独立全页显示） ----
+const navButtons = Array.from(
+  document.querySelectorAll<HTMLButtonElement>('.nav-btn'),
+);
+const pageEls = Array.from(document.querySelectorAll<HTMLElement>('.page'));
+const pageTitleEl = document.getElementById('page-title') as HTMLHeadingElement | null;
+const PAGE_TITLES: Record<string, string> = {
+  console: '控制台',
+  online: '在线状态',
+  logs: '操作日志',
+  settings: '设置',
+};
+function showPage(key: string): void {
+  for (const p of pageEls) {
+    p.classList.toggle('active', p.id === `page-${key}`);
+  }
+  for (const b of navButtons) {
+    b.classList.toggle('active', b.dataset.page === key);
+  }
+  if (pageTitleEl) pageTitleEl.textContent = PAGE_TITLES[key] ?? key;
+}
+for (const b of navButtons) {
+  b.addEventListener('click', () => showPage(b.dataset.page ?? ''));
+}
+showPage('console');

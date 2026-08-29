@@ -35,3 +35,6 @@ trace/
 .DS_Store
 Thumbs.db
 .vscode/
+
+# WorkBuddy 项目数据（本地记忆/缓存，不可提交）
+.workbuddy/

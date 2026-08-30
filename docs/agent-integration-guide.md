@@ -5,7 +5,7 @@
 
 ## 0. 一句话结论
 
-**可以调用。** 只要本机运行着 `AI Runtime.exe`，它就会在本地 `127.0.0.1:8787` 自动起一个 HTTP 服务。Agent（Windows 上的 Hermes、或 WSL 里的 OpenClaw）向这个服务发 HTTP 请求（或跑一条 CLI 命令），就能把 `chatgpt / claude / gemini / deepseek / qwen` 当作统一的可调用节点来用——**不需要 Agent 自己持有这些模型的 API key**。
+**可以调用。** 只要本机运行着 `AI Runtime.exe`，它就会在本地 `127.0.0.1:8787` 自动起一个 HTTP 服务。Agent（Windows 上的 Hermes、或 WSL 里的 OpenClaw）向这个服务发 HTTP 请求（或跑一条 CLI 命令），就能把 `chatgpt / claude / gemini / deepseek / qwen / qianwen / yuanbao` 当作统一的可调用节点来用——**不需要 Agent 自己持有这些模型的 API key**。
 
 设计定位：AI Runtime 是 **Browser Runtime（传输层）**，不是智能层。它把浏览器里的 AI Web 变成可被统一调用的执行节点；模型本身的智能来自各家 Web 产品。
 
@@ -67,17 +67,31 @@ Content-Type: application/json
 { "ok": true, "markdown": "量子纠缠是指……（模型返回的 Markdown 正文）", "truncated": false }
 ```
 
-- `{provider}` ∈ `chatgpt` / `claude` / `gemini` / `deepseek` / `qwen`
+- `{provider}` ∈ `chatgpt` / `claude` / `gemini` / `deepseek` / `qwen` / `qianwen` / `yuanbao`
 - 请求体可选字段：`loginTimeoutMs`（默认 600000，即 10 分钟）、`debug: true`（排错时打印页面信息）
 - **`truncated` 字段（2026-08-26 新增）**：`true` 表示本次返回的结果**可能不完整**（如触发网络捕获 120s 硬上限被迫截断兜底）。⚠️ **语义分叉（重要）**：`truncated:true` 当前**无法精确区分具体原因**——它既可能对应「硬上限超时兜底截断」，也可能对应「网络中断 / 解析失败导致的不完整」。调用方应**统一视为「结果可能不完整，需谨慎 / 重试」**，**不要**隐含「`true` 就等于超时」的简化假设。正常完整收尾时 `truncated:false`。对应实现见 `src/providers/base.ts` 的 `CaptureAnswerResult.truncated` 注释。
 
 #### 示例（curl）
 
+> ⚠️ **Windows 中文 payload 红线（必读）**：Windows 的 git-bash / CMD / PowerShell 终端默认编码为 **GBK (CP936)**。如果直接在 `-d` 参数里**内联中文**（如 `curl ... -d '{"prompt":"你好"}'`），终端会把中文字节按 GBK 编码原封不动传给 curl → 服务端收到的是 **被 GBK 污染的字节**（不是合法 UTF-8）→ 模型收到乱码（典型症状：◆◆◆◆◆ 钻石问号 / Moji-bake）。
+>
+> **规则：中文 prompt 一律走文件投递，禁内联。** 下面的示例演示正确姿势。
+
+**正确姿势（文件投递，跨平台安全）：**
+
 ```bash
+# 1. 创建请求体文件（UTF-8 无 BOM）
+echo '{"prompt":"用一句话解释什么是量子纠缠"}' > body.json
+
+# 2. 用 --data-binary @文件名 投递（curl 从文件读字节，绕过终端编码）
 curl -s -X POST http://127.0.0.1:8787/api/providers/deepseek/run \
   -H "Content-Type: application/json" \
-  -d '{"prompt":"用一句话解释什么是量子纠缠"}'
+  --data-binary @body.json
 ```
+
+> **为什么用 `--data-binary` 而非 `-d`？** `-d` / `--data`（及 `--data-ascii`）默认把 `Content-Type` 设为 `application/x-www-form-urlencoded`，且会对数据做**换行归一（CRLF→LF）**——若请求体文件含 CRLF 会被改写，存在破坏 JSON 结构的风险；`--data-binary` 则**字节级原样发送、不做任何转换**，配合显式 `-H "Content-Type: application/json"` 保证 UTF-8 JSON 完整到达。（真正会做 percent-encode、`{`→`%7B` 的是 `--data-urlencode`，本指南不使用。）
+>
+> **纯英文 prompt 不受影响**（ASCII 在 GBK/UTF-8 中编码一致）。只有包含中文 / 日文 / 非拉丁文字时才必须走文件投递。
 
 #### 示例（Python）
 
@@ -110,10 +124,14 @@ console.log(markdown);
 项目自带 CLI（`src/cli/index.ts`）。**注意：当前打包产物里只有 `AI Runtime.exe`（GUI），CLI 是随包的一段 Node 脚本 `dist/cli/index.js`，没有独立的 `airuntime.exe` 可执行文件。** Agent 要"用 CLI"需这样调：
 
 ```bash
+# 注意：CLI 当前没有「文件投递」类参数（如 --prompt-file）。含中文的 prompt 在 Windows 下
+# 会被 GBK 终端编码污染，故 CLI 仅适合纯英文 prompt；中文请走 §3 的 HTTP API 文件投递。
 node "<AI Runtime 安装目录>/resources/app/dist/cli/index.js" run \
   --provider deepseek \
-  --prompt "用一句话解释什么是量子纠缠"
+  --prompt "explain quantum entanglement in one sentence"
 ```
+
+> ⚠️ **CLI 同样受终端编码影响**：Windows 下 `--prompt "中文内容"` 会被 GBK 终端污染。当前 CLI 无文件投递参数，含中文时请走 **HTTP API（§3）的 `--data-binary @body.json` 文件投递**，不要试图用 CLI 传中文。
 
 - 它会**优先连本机 8787 的常驻服务**（命中则复用已开的浏览器，零冷启动）；连不上才降级为本地冷启动（自己开浏览器，较慢）。
 - `--headed`：仅冷启动路径生效，让浏览器可见。
@@ -149,7 +167,7 @@ node "<AI Runtime 安装目录>/resources/app/dist/cli/index.js" run \
 
 ## 7. 注意事项 / 排错
 
-- **`gemini` 不稳定**：Google 风控可能触发 429，不建议作为主力节点（见项目 `docs/decisions-log.md` §1）。其余 4 个稳定可用。
+- **`gemini` 不稳定**：Google 风控可能触发 429，不建议作为主力节点（见项目 `docs/decisions-log.md` §1）。其余 6 个 provider（均为 primary）稳定可用。
 - **WSL / OpenClaw 网络**：WSL2 的 `127.0.0.1` 默认与 Windows 主机网络隔离，直接访问 `127.0.0.1:8787` 可能连不上。解决：用 Windows 主机 IP（WSL 内通常取 `cat /etc/resolv.conf` 的 nameserver 地址）代替 `127.0.0.1`；或确认 Win11 的 WSL `localhostForwarding` 已开启。Windows 本机的 Hermes 直接用 `127.0.0.1` 即可。
 - **首次 / 冷启动较慢**：浏览器从零开 + 页面加载 + 模型思考，单次可能 30s~数分钟；常驻复用后通常快很多。调用方 `timeout` 设大一些（≥ 600s）。
 - **服务端 `/run` 等待硬上限 120s（primary provider）**：chatgpt/claude/deepseek/qwen 走信号 C（网络权威），`waitForResponse` 整体硬上限 **120s**（`WAIT_RESPONSE_HARD_CAP_MS`）。当某 provider 的 DOM 容器选择器失效时，网络通道会兜底补全慢速回复——**qwen 实测 ~98.5s 属合法耗时，不是卡死**。所以调用方客户端超时**绝不能设 90s**（那是 shadow/gemini 的旧约定），须 ≥120s（本指南示例用 600s，已留足余量）。shadow provider（gemini）仍走信号 B，最长 90s。
@@ -158,6 +176,7 @@ node "<AI Runtime 安装目录>/resources/app/dist/cli/index.js" run \
   - ⚠️ **shadow provider（当前仅 gemini）例外——`truncated` 恒为 `false`**：gemini 走 shadow 模式，对外 `text` **恒取自 DOM（selText，权威）**，其完整性不受网络捕获超时影响；网络捕获在 shadow 下仅用于记相似度（Step 3 对照），其 15s 软超时（`SHADOW_NET_TIMEOUT_MS`）触发**不代表**用户拿到的内容被截断。故 `captureAnswer` 在 shadow 分支把 `truncated` 固定写死为 `false`，**绝不**沿用 `net.result?.complete === false`——否则会系统性地把 gemini 正常长回复误报为 `truncated:true`（假阳性）。**该字段仅对 primary provider（chatgpt/claude/deepseek/qwen）有意义。** 翠花对照组若覆盖 gemini，应断言其 `truncated` 始终 `false`，而非 `true`。
 - **可见窗口（行为变更，2026-08-26）**：浏览器是 headed（可见）的。自本版起 `control/start` **默认静默**（`offscreen` 默认 `true`）——后台 Agent 调用开箱即无窗口弹出。若调试需看浏览器，显式传 `{"offscreen": false}` 才显示。这是一次**行为变更**（旧版默认可见），外部消费者需注意：沿用旧空 body 调用现在会得到静默行为。
 - **排错日志**：Core 输出落在 `core-stdio.log`。**注意路径**：开发运行时是仓库根 `data/debug/core-stdio.log`；用打包后的 `AI Runtime.exe` 跑时，实际在 `release/win-unpacked/resources/app/data/debug/core-stdio.log`（即 `resources/app/` 之下，文档之前少写了一层 `resources/app`）。GUI 事件在同级 `gui-events.log`。调用异常时先看这两个文件。
+- **Windows curl / CLI 中文编码炸裂（2026-08-30 翠花实测确认）**：在 Windows git-bash / CMD / PowerShell 中用 curl `-d` 内联中文 prompt（如 `curl ... -d '{"prompt":"你好"}'`），终端 GBK 编码会污染 UTF-8 payload → 服务端收到乱码 → 模型输出 ◆◆◆◆◆ 钻石问号（Moji-bake）。**根因是终端编码不是 UTF-8，不是 AI Runtime 的 bug。** 解决方案：**中文 prompt 一律走文件投递**（`--data-binary @body.json`，body.json 为 UTF-8 无 BOM），见 §3.2 curl 示例。Python / Node.js SDK 不受影响（进程内正确处理 UTF-8）。诊断特征：模型回复开头出现「你发的消息我无法识别」/ 乱码重复 / ◆◆ 字符。
 
 ## 8. 错误处理速查
 

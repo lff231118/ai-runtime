@@ -197,6 +197,7 @@ primary 模式下的 `postProcess` 已**统一 strip** 这两类占位符（代�
 | 改了代理不生效 | 没点「重启浏览器」？设置页应有黄字提示 |
 | 输出里看到 `[](@replace=N)` 或 `[(doc_common_card_1)]` | 占位符 strip 偶发漏？还是进了文档卡片场景 → 见 §7 |
 | 非中文回复乱码 | claude CP1252 启发式，见 §9.4 |
+| **模型回复乱码 / ◆◆◆◆◆ 钻石问号 / 「无法识别你的消息」** | **Windows curl/CLI 中文编码炸裂！** 终端 GBK 污染了 UTF-8 payload（`agent-integration-guide.md` §3.2 有完整说明与正确姿势）。**中文 prompt 禁止 curl 内联，必须走文件投递 `--data-binary @body.json`**。Python/Node.js 调用不受影响 |
 | gemini 总失败 / 显示已过期 | 风控 / 过期，shadow 是有意决定，见 §9.1 |
 | 元宝输出混进推理类文本 | 可能进了深度思考，守卫未拦截，见 §9.2 |
 | 改了代码 GUI 没变 | 没重建（只改源码不跑 preelectron&&pack 不生效），见 §1/§10 |

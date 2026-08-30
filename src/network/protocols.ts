@@ -284,17 +284,57 @@ function qianwenContentExtractor(chunk: any): string | null {
 }
 
 /**
- * 统一剔除「文档/引用占位符」（网络文本里的 artifact 透出占位符，不携带正文内容）：
+ * Artifact 占位符注册表（可扩展）。
+ * 每条正则匹配一类「网络文本里透出的非正文占位符 token」。
+ * 新增类型只需 registerArtifactPattern() 追加，无需改 strip 核心逻辑。
+ *
+ * ⚠️ 铁律：注册表里的每一条正则【必须带 g 标志】。
+ * 无 g 时 String.replace 只替换【第一处】匹配 —— 当同一响应里同类占位符出现 ≥2 次，
+ * 第二个会被原样透出给调用方（正是本函数要防的污染）。这条回归曾经在生产代码里翻过车
+ * （2026-08-30 重构丢失 g 标志），故 registerArtifactPattern 在注册时强制校验 g 标志，缺则直接抛错。
+ *
+ * 已知类型：
  *   - 千问国内版文档卡片：[(doc_common_card_N)]（Word/PDF 附件透出的卡片引用，非图片）
- *   - 腾讯元宝引用占位符：[ ]\(@replace=N\)（结尾透出，归一后 net/sel 逐字符相等）
- * 作为 postProcess 单一收口，对所有 type 统一生效（与 chatgptCleanup 同一范式）。
- * 仅删 token 本身，不做相邻换行替换 —— 占位符独占的空白行由下游 `\n{3,}`→`\n\n` 归一，
+ *   - 腾讯元宝引用占位符：[ ](@replace=N)（结尾透出，归一后 net/sel 逐字符相等）
+ *   - 千问视频卡片（2026-08-30 翠花实抓样本）：[(video_note_list_N)]
+ *   - 元宝引用标注（2026-08-30 翠花实抓样本）：[ ](@mark_underline=N)
+ */
+const ARTIFACT_PATTERNS: RegExp[] = [
+  /\[\(doc_common_card_\d+\)\]/g,
+  /\[\]\(@replace=\d+\)/g,
+];
+
+/**
+ * 注册新的 artifact 占位符正则（供外部 / 后续扩展用）。
+ * @param pattern 必须带 `g` 标志（全局匹配）。缺 g 会导致只删首个匹配的严重回归，
+ *                 故此处强制校验，缺 g 直接抛 TypeError（fail-fast，防后人重踩）。
+ */
+export function registerArtifactPattern(pattern: RegExp): void {
+  if (!(pattern instanceof RegExp) || !pattern.global) {
+    throw new TypeError(
+      `[stripArtifactReferenceTokens] 注册的占位符正则必须带 g 标志（全局匹配），否则只删首个匹配导致占位符透出回归。收到: ${pattern}`,
+    );
+  }
+  ARTIFACT_PATTERNS.push(pattern);
+}
+
+// 已确认样本（2026-08-30 翠花实机抓取），随模块加载一次性注册：
+registerArtifactPattern(/\[\(video_note_list_\d+\)\]/g); // 千问视频卡片占位符
+registerArtifactPattern(/\[\]\(@mark_underline=\d+\)/g); // 元宝引用标注占位符
+
+/**
+ * 统一剔除 artifact 占位符（postProcess 单一收口，对所有 type 统一生效）。
+ * 遍历注册表逐条 replace（每条正则均带 g，全局删除）；仅删 token 本身，不做相邻换行替换 ——
+ * 占位符独占的空白行由下游 `\n{3,}`→`\n\n` 归一，
  * 避免「inline 情形误插换行」；末尾 trim 与 chatgptCleanup 保持一致。
  */
 export function stripArtifactReferenceTokens(text: string): string {
   if (!text) return text;
-  return text
-    .replace(/\[\(doc_common_card_\d+\)\]|\[\]\(@replace=\d+\)/g, '')
+  let result = text;
+  for (const pat of ARTIFACT_PATTERNS) {
+    result = result.replace(pat, '');
+  }
+  return result
     .replace(/\n{3,}/g, '\n\n')
     .trim();
 }

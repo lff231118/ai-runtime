@@ -269,3 +269,38 @@
 - **结论**：元宝翻 primary 安全，已于 `review/yuanbao-primary` 分支（`4c9afe3`，待 merge 到 master）落地 `src/providers/yuanbao.ts: captureMode 'shadow'→'primary'`。
 - **⚠️ Claude 独立审核边界（本次明确）**：Claude 审的是**论证结构**而非原始数据——因 `data/*.json` 按决策记录为 gitignored，他无法独立复核 netTextFull/selTextFull 原始内容，判断建立在报告推理自洽 + 方法比千问那次更严谨上。这与前几轮能直接拉 GitHub commit diff 核对不同，该边界须在交接/无人跟进时特别标注，避免把"报告写得好"误当"数据已验证"。
 - **翻 primary 后行为变化**：输出从纯文本变为 markdown 格式文本（含 `**粗体`/`# 标题`），属信息量增加非丢失，与 deepseek/qwen/chatgpt 翻 primary 时一致；下游若不预期 markdown 需做 render 或 strip。
+
+---
+
+## 15. 后续维护定案（2026-08-30 收口，经三方交叉审核）
+
+> 来源：`后续维护定案报告-2026-08-30.md`（Work Buddy 6 条 + Claude 3 条 + 翠花 6 条建议交叉审核后的最终裁定；翠花/Claude 均基于真实代码/commit 实证，非推测）。本 § 只固化**文档侧**结论（PR 自检清单 / 三层审核 / 并发纪律 / 明确否决项）；代码侧（verify-build、call-ledger、GUI 时间戳、正则巡逻）另行分批走 review 分支。
+
+### 15.1 PR 自检清单（合并 ①④⑤⑥，CI 不做）
+
+- **文档防滞后（①收缩采纳）**：新增 / 翻 primary 任意 provider 时，必须同步三处并保持一致 —— ① `README.md`「已支持的 Provider」表；② 阶段进度表（如 P2 的 `N/N 实跑闭环`）；③ 对应 commit SHA（翻 primary 的 `cc8cca6` / `9e3a1bc` / `4c9afe3`）。锚定 SHA 便于后人 `git show` 直接核对，避免文档进度表滞后于代码（本次 README 漏 7 家中的 qianwen/yuanbao 即真实病灶）。
+- **`src/debug/` 整理（④大幅缩水）**：只加 `npm run verify:all`（零文件改动，按已知顺序逐个跑 30 个 harness），**不做全量分类归档**（重排是无验证收益的大改动面，违反 commit 边界纪律；归档推迟到"真撞到过期脚本"再处理）。
+- **依赖锁版本（⑤收缩为一行）**：现状 `package-lock.json` + `npm ci` 已管住日常锁定；升级 Playwright/Chromium **必须走完整 7 家双轨回归**（caret 浮动只影响新装环境边缘场景，不单独写升级路径文档）。
+- **安全红线（⑥并入）**：PR 提交前自检一行 `git ls-files | grep -E "session|secret|token"`，确认无 `data/sessions/*` / `.env` 等敏感文件入库；现状 `data/sessions/`、`.env` 均已 gitignore 达标。
+- **CI 不做（①明确）**：仅为 markdown 一致性检查养一条 GitHub Actions 流水线是杀鸡用牛刀；自觉执行掉链子的代价（文档滞后两天）远低于维护 CI 成本。
+
+### 15.2 三层审核机制（Claude-B 采纳，成本接近零）
+
+把 "work buddy 改分支 → 翠花独立复核（拉真实 commit diff，不采信复述）→ Claude 基于 GitHub diff 核对 → 批准合并" 固化为正式条目，而非只存在于聊天记录与习惯里。审核方各自基于**真实代码 / 真实 commit** 判断，复述 ≠ 事实（与 §6 "work buddy 复述 ≠ 真实代码" 同源）。
+
+### 15.3 并发调用纪律（翠花①，P0 先立纪律再谈代码）
+
+- **实码确认漏洞（P0）**：`RuntimeHttpServer.ts` 的 `/run` handler 零并发守卫（inflight / lock / busy / 队列 / 409 全无）；`control/stop`、`settings/restart` 也不检查 in-flight —— A 调用跑一半、B 一句"重启浏览器"就能把 A 的浏览器连锅端。这不是过度担忧，是真漏洞。
+- **最小版（今天就能立，零代码）**：① 同 provider 串行投递（不并发同一 provider 的 `/run`）；② 重启 / 停止类操作只在无 in-flight 调用时才做。
+- **代码层防护（往后若需要，明确边界）**：`/run` 返回 `409` + `busy:true` 拒绝并发；**不做排队**（排队 = 隐式重试，是项目最忌讳的隐式机制）。
+
+---
+
+## 16. 明确否决项（防半年后被重新提议，理由留痕）
+
+> 这四项均卡在 "未验证需求不预铺设施" 这条项目一贯门槛上；理由写入本 §，防止未来有人（包括翠花自己）忘了当初为什么否决。
+
+- **定期探测告警（② 明确不做，本轮最重要否决项）**：7 家全量探测 = 每家至少一次真实对话 = 消耗站点配额 = 风控敏感期自曝信号，与已立项的 "上游限流 / 风控" 风险战线正面冲突（与 "测试用机制悄悄跑进生产" 同构错误）。改为：不做常驻探测，按需单探 + 复用现有 SSE `expired` 事件驱动告警，零新增探测流量。
+- **排队机制（翠花①代码层扩展的否决）**：隐式重试，项目最忌讳的隐式机制。并发靠 "串行投递 + 409 拒绝" 解决，不为 "未来可能的并发" 预铺排队基础设施。
+- **CI（①对应否决）**：仅为 markdown 一致性检查养流水线不划算（见 §15.1）。
+- **常驻泄露扫描（⑥对应否决）**：现状 `data/sessions/`、`.env` 已忽略达标；"定期扫描" 又是常驻机制，犯了跟定期探测同样的病。

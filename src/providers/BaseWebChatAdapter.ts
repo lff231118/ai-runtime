@@ -2,6 +2,8 @@ import type { BrowserContext, Page } from 'playwright';
 import { ProviderAdapter, ProviderConfig, WaitOptions, type CaptureAnswerResult, type CaptureMode } from './base.js';
 import { ResponseExtractor } from '../extractor/ResponseExtractor.js';
 import { ResponseListener, type CapturedResult } from '../network/ResponseListener.js';
+import * as fs from 'node:fs';
+import * as path from 'node:path';
 import { resolveHardCapMs } from '../config/hardCap.js';
 
 /** shadow 模式下网络捕获的有界超时：网络结果非权威，仅记相似度，不必等满 120s */
@@ -74,6 +76,21 @@ export abstract class BaseWebChatAdapter implements ProviderAdapter {
   /** 调试日志：--debug 时（AIRUNTIME_DEBUG=1）输出执行链路每一步状态 */
   protected dbg(msg: string): void {
     if (process.env.AIRUNTIME_DEBUG === '1') console.log(`[airuntime:${this.name}] ${msg}`);
+  }
+
+  /**
+   * 在线探测诊断：无条件追加到 data/debug/session-watch.log（不依赖 AIRUNTIME_DEBUG 开关），
+   * 便于 headed 复跑后直接从文件读真实耗时与判定，无需人工贴日志。
+   */
+  private watchLog(rec: object): void {
+    this.dbg(`[watch] ${JSON.stringify(rec)}`);
+    try {
+      const dir = path.join(process.cwd(), 'data', 'debug');
+      fs.mkdirSync(dir, { recursive: true });
+      fs.appendFileSync(path.join(dir, 'session-watch.log'), `${new Date().toISOString()} ${JSON.stringify(rec)}\n`);
+    } catch {
+      /* 写入失败不影响探测主流程 */
+    }
   }
 
   /**
@@ -602,25 +619,69 @@ export abstract class BaseWebChatAdapter implements ProviderAdapter {
         return false;
       }
 
+      // 与 openNewChat 对齐：探测前等待前端框架水合完成。
+      // 仅 domcontentloaded 时 Slate/Quill 等重编辑器尚未渲染输入框，若立刻扫描候选
+      // 会误判 offline（GUI 显示「已过期」）。这是 2026-08-31 qianwen「已过期」假阳性的根因。
+      // 复用各 provider 的 readyDelayMs（真实配置值，非拍脑袋）作为水合预算，并加诊断日志
+      // 以便 headed 机复跑时从日志直接读出真实耗时、反推 timeout 是否够用。
+      const delayMs = this.config.readyDelayMs ?? 1500;
+      const h0 = Date.now();
+      await page.waitForLoadState('networkidle', { timeout: 15000 }).catch(() => {
+        /* 长连接页面可能永不 idle，超时即放行（与 openNewChat 同处理） */
+      });
+      await page.waitForTimeout(delayMs);
+      const hydrationMs = Date.now() - h0;
+      this.dbg(`checkSessionValid 水合等待 ${hydrationMs}ms（readyDelayMs=${delayMs}）`);
+
       const candidates = [
         this.config.inputSelector,
         ...(this.config.inputSelectorCandidates ?? []),
       ].filter((s): s is string => !!s);
+      const probeResults: Array<{ sel: string; visible: boolean; ms: number }> = [];
 
       for (const sel of candidates) {
+        const c0 = Date.now();
+        let visible = false;
         try {
-          const visible = await page.locator(sel).first().isVisible({ timeout: 800 });
-          if (visible) {
-            // 输入框可见，但页面上若仍挂着可见的「登录」按钮，说明仍在登录页/未真正登录
-            const stillOnLogin = await this.hasVisibleLoginButton(page);
-            return !stillOnLogin;
-          }
+          // 每个候选的可见性等待预算也用 readyDelayMs（对齐执行路径，不再硬编码 800ms）。
+          visible = await page.locator(sel).first().isVisible({ timeout: delayMs });
         } catch {
           // 该候选不存在或不可见，试下一个
         }
+        const candMs = Date.now() - c0;
+        probeResults.push({ sel, visible, ms: candMs });
+        this.dbg(`checkSessionValid 候选[${sel}] 可见=${visible} 耗时=${candMs}ms`);
+        if (visible) {
+          // 输入框可见，但页面上若仍挂着可见的「登录」按钮，说明仍在登录页/未真正登录
+          const stillOnLogin = await this.hasVisibleLoginButton(page);
+          const online = !stillOnLogin;
+          this.watchLog({
+            provider: this.name,
+            hydrationMs,
+            delayMs,
+            candidates: probeResults,
+            hit: sel,
+            stillOnLogin,
+            result: online ? 'online' : 'offline',
+          });
+          this.dbg(
+            `checkSessionValid 命中候选[${sel}] 仍在登录页=${stillOnLogin} → ${online ? 'online' : 'offline'}`,
+          );
+          return online;
+        }
       }
+      this.watchLog({
+        provider: this.name,
+        hydrationMs,
+        delayMs,
+        candidates: probeResults,
+        hit: null,
+        stillOnLogin: null,
+        result: 'offline',
+      });
       return false;
     } catch {
+      this.watchLog({ provider: this.name, error: true, result: 'offline' });
       return false;
     }
   }

@@ -154,7 +154,7 @@
 - **默认值零影响生产**：env 未设或非法值、且 `settings.json` 无 `hardCapMs` → 回落 `120000`ms。生产环境**绝不设**此 env，也**绝不**在 `data/settings.json` 留 `hardCapMs`。
 - **流程红线（2026-08-26 评审）**：验证完**必须恢复默认**（删 env 后重建 exe），否则生产会跑在缩短的硬上限下、长文 provider 被过早截断。本开关**写进 decisions-log**（即本条）留痕，确保日后排查知道「曾为测试改过」。
 - **验证步骤要求（评审）**：① 阈值先实测首 token 时间再定（不要拍脑袋）；② markdown 截断客观标准 `<30%`（截断组应明显短于完整长度）；③ **必须有对照组**——低阈值组断言 `truncated:true` + 日志 warn + `/run` 记入 + markdown<30% 正常长度；默认 120s 组断言 `truncated:false`。
-- **⚠️ 对照组 gemini 特殊处理（2026-08-26 评审修）**：gemini 走 shadow 模式，`captureAnswer` 在 shadow 分支把 `truncated` **写死为 `false`**（因对外 text 恒取自 DOM、其完整性不受网络捕获 15s 软超时影响）。故对照组若覆盖 gemini，**应断言其 `truncated` 始终 `false`**，绝不能预期 `true`——否则会误判为回归。该字段仅对 primary（chatgpt/claude/deepseek/qwen）有意义。
+- **⚠️ 对照组 gemini 特殊处理（2026-08-26 评审修）**：gemini 走 shadow 模式，`captureAnswer` 在 shadow 分支把 `truncated` **写死为 `false`**（因对外 text 恒取自 DOM、其完整性不受网络捕获 15s 软超时影响）。故对照组若覆盖 gemini，**应断言其 `truncated` 始终 `false`**，绝不能预期 `true`——否则会误判为回归。该字段仅对 primary（chatgpt/claude/deepseek/qwen/qianwen/yuanbao）有意义。
 
 - **env 透传在「双击 exe」场景下实测失效（2026-08-27 翠花实测根因）**：`AIRUNTIME_HARD_CAP_MS=18000` 在 `.bat set` + User 级注册表都设了，但 Core 实测 62/69/90.3s 仍走 120s 默认——`resolveHardCapMs()` 读到的 env 始终为空、`ok:false` 直接失败而非截断。根因 = Windows **UAC 提权**会创建新令牌、不继承父进程 User 级 env；Electron 打包 exe 经 `main.ts` `spawn(SERVE_BIN, [...], { env: process.env })` 启动时，`process.env` 里已无该 User 级 env。结论：在「双击 exe + 提权」这条路线上**依赖 env 不可靠**。
 - **可靠来源：`data/settings.json` 的 `hardCapMs`（2026-08-27 新增，绕开 env 继承链）**：`SettingsStore`（`src/config/settings.ts`）读写与 exe 同文件系统的 `data/settings.json`（打包后落点 `app/data/`），`resolveHardCapMs()` 在 env 缺失/非法时回落读它。测试时只需把 `{"hardCapMs": 18000}` 写进打包产物目录的 `data/settings.json`，**双击 exe 不设任何 env** 即可让低阈值生效——彻底绕开 UAC env 不继承问题。env 仅保留作开发机 CLI 快速覆盖。

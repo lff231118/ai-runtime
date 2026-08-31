@@ -6,7 +6,8 @@
 
 ## 0. 仓库与版本状态
 
-- **最终 master SHA：`f39ef5c`**（2026-08-30，含 README 补 qianwen/yuanbao 两家 provider + `.gitignore` 忽略 `.workbuddy/`），已 push GitHub，与远端一致。
+- **撰写时 master SHA：`f39ef5c`**（2026-08-30，含 README 补 qianwen/yuanbao 两家 provider + `.gitignore` 忽略 `.workbuddy/`），已 push GitHub，与远端一致。
+- **后续变更（截至本更新）**：已推进至 `bd87430`（2026-08-31），含 qianwen/yuanbao「已过期」假阳性修复（decisions-log §17）、维护定案报告入库（§15）、配置值 grep 纪律（§6）。**本文件为移交快照**，结论以 2026-08-30 当时为准，**不随后续代码改写**；最新格局以 `docs/decisions-log.md` §1 / §15–§17 为准。
 - 所有 review 分支已清理，本地 + 远程无残留。
 - 工作树干净：仅 `.workbuddy/`（项目记忆/缓存目录，已 gitignore）未跟踪。
 
@@ -24,7 +25,7 @@
 | **claude** | `primary` | 2026-08-05 翻 primary；前置 CP1252 双重编码修复 `decodeBodyBuffer`（`src/network/encoding.ts`，decisions-log §2），4 个新提示词 primary 复测 `netText` 全净、零 `â€` 类 mojibake |
 | **qianwen** | `primary` | 2026-08-29 经一日三变（`cc8cca6` 翻 → `923d4fe` 撤回 → `9e3a1bc` 重翻）确认；6 样本双轨（`data/step3-dual-track.json`），纯文字零丢失（差异均为 markdown 水平线 / 文档卡片 artifact），详见 decisions-log §14.1 |
 | **yuanbao** | `primary` | 2026-08-29 翻 primary（commit `4c9afe3` → 合 master `a6f87b4`）；7 样本双轨（2 短 + 2 中 + 2 长 + 1 超长 1500 字），`@replace` strip 7/7 零残留、纯文字逐字符相等，报告 `docs/evidence/yuanbao-primary-eval-report.md`，详见 decisions-log §14.2 |
-| **gemini** | **`shadow`**（明确跳过） | 2026-08-05 决策维持 shadow；理由：Google 网络风控不确定性，曾撞 429 / `ERR_CONNECTION_CLOSED`，属出口 IP 信誉问题非代码缺陷，不阻塞项目进程，待风控稳定再评估（decisions-log §1 / §19） |
+| **gemini** | **`shadow`**（明确跳过） | 2026-08-05 决策维持 shadow；理由：Google 网络风控不确定性，曾撞 429 / `ERR_CONNECTION_CLOSED`，属出口 IP 信誉问题非代码缺陷，不阻塞项目进程，待风控稳定再评估（decisions-log §1） |
 
 > 注：本格局为 **6 primary + 1 shadow**。移交时以 `docs/decisions-log.md` §1 表格为准（该表随每次翻 primary 更新并锚定日期 / commit）。「qwen ≠ qianwen」是两个独立 provider 文件，合计 7 家，不是 6 家。
 
@@ -44,7 +45,7 @@
   - 排障时若发现 yuanbao 输出含异常推理 / 思考类文本片段，应首先想到「可能进入了深度思考模式、type 守卫未拦截」，而不是从头排查协议端点。
 - **与 §3.1「4012=截断」教训的对偶**：那次是「没验证却当成结论」；本次要避免的是「决定不验证被后人误读成验证过了」。本条留痕确保后人一看就知道「这个坑当初是有意跳过的、不是漏测的」。
 
-### 2.2 gemini 维持 shadow 的原因（decisions-log §1 / §19）
+### 2.2 gemini 维持 shadow 的原因（decisions-log §1）
 
 - Google 网络风控不确定性：历史撞过 429 / `ERR_CONNECTION_CLOSED`，属出口 IP 信誉问题、非代码缺陷。
 - 为其卡住整个项目进程不划算 → 维持 shadow，待风控稳定再评估翻 primary。

@@ -22,7 +22,7 @@ const SIGNAL_C_SETTLE_MS = 1000;
 const SEND_INPUT_WAIT_MS = 60_000;
 /**
  * waitForResponse 整体硬上限（呼应 end-to-end-runbook.md §2）。
- * 背景：primary provider（chatgpt/claude/deepseek/qwen）走信号 C（网络权威），当 DOM 容器
+ * 背景：primary provider（chatgpt/claude/deepseek/qwen/qianwen/yuanbao）走信号 C（网络权威），当 DOM 容器
  * 选择器失效时网络通道会兜底补全——慢速 provider（qwen 实测 ~100s）合法耗时远超旧的 90s 约定。
  * 故取 120s 作为整体硬上限：① 给 qwen 这类慢速 provider 留余量；② 让调用方（Hermes/OpenClaw）
  * 能据此设定确定性的客户端超时（≥120s），避免「服务器即将成功却先被自己 90s 超时掐断」的假阴性。

@@ -32,7 +32,7 @@ function registerProviders(runtime: RuntimeCore): void {
 program
   .command('run')
   .description('对指定 Provider 执行一次 Prompt，返回 Markdown（优先打常驻 HTTP 服务，连不上降级本地冷启动）')
-  .requiredOption('--provider <provider>', 'provider 名称，如 chatgpt / claude / gemini / deepseek / qwen')
+  .requiredOption('--provider <provider>', 'provider 名称，如 chatgpt / claude / gemini / deepseek / qwen / qianwen / yuanbao')
   .requiredOption('--prompt <prompt>', 'prompt 文本')
   .option('--headed', '以可见浏览器运行（仅降级本地冷启动路径生效；常驻服务路径下 browser 由 serve 决定）')
   .option('--port <port>', '常驻 HTTP 服务端口（默认 8787，可被 AIRUNTIME_HTTP_PORT 覆盖）')
@@ -73,7 +73,7 @@ program
 program
   .command('login')
   .description('首次登录指定 Provider，保存 storageState 到 data/sessions/{provider}.json')
-  .requiredOption('--provider <provider>', 'provider 名称，如 chatgpt / claude / gemini / deepseek / qwen')
+  .requiredOption('--provider <provider>', 'provider 名称，如 chatgpt / claude / gemini / deepseek / qwen / qianwen / yuanbao')
   .option('--login-timeout <ms>', '登录最长等待毫秒数（默认 600000，即 10 分钟）')
   .option('--debug', '打印页面 URL、输入框候选可见性、控制台与请求错误')
   .action(async (opts) => {

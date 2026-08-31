@@ -1,6 +1,6 @@
 # AI Runtime v2.0 — 端到端验证 Runbook
 
-> 适用阶段：P(-1) 选择器已全部采集并回填（chatgpt/claude/qwen/gemini/deepseek），  
+> 适用阶段：P(-1) 选择器已全部采集并回填（chatgpt/claude/qwen/gemini/deepseek/qianwen/yuanbao），  
 > 本文件用于**真实站点端到端验证**——确认引擎在真实页面上「粘贴 → 三信号判定完成 → 提取 Markdown」链路可用。  
 > 选择器采集请见 `P-1-verification-guide.md`；本文只管「真跑一遍」。
 
@@ -14,7 +14,7 @@
 | Node  | ≥ 18（你已 22.22.2，OK）                                               |
 | 依赖    | 已 `npm install`（之前做过）                                             |
 | 浏览器   | 首次需 `npx playwright install chromium`（只装一次）                       |
-| 账号/网络 | 目标站点需登录态；**qwen / deepseek 国产站点无需代理**，chatgpt/claude/gemini 需对应网络 |
+| 账号/网络 | 目标站点需登录态；**qwen / deepseek / qianwen / yuanbao 国产站点无需代理**，chatgpt/claude/gemini 需对应网络 |
 
 ---
 
@@ -86,6 +86,8 @@ npx tsx src/cli/index.ts run --provider qwen --prompt "用一句话介绍北京"
 | **qwen**     | 全回填，但 `pasteWorks:false`                                    | ⚠️ **重点看粘贴是否真正生效**：若输入框没收到文字 / 回复为空，多半是 `inputSelector` 命中的不是真输入框，需补精确选择器        |
 | **gemini**   | copy+container 已验证，**stop 留空**                              | 靠**信号 B**（最后一个 `.model-response-text` DOM 稳定）判完成；确认等待时长合理——不早回（回复没写完）、不卡（90s 超时） |
 | **deepseek** | copy+container 已验证（copy 用 `:has(path[d^=...])`），**stop 留空** | 同 gemini 靠信号 B；确认复制按钮在真实页面稳定命中、提取非空                                              |
+| **qianwen**  | 全回填（与 qwen 是**不同** provider！国内版双域名 www.qianwen.com） | ⚠️ 重点同 qwen：粘贴是否真正生效；注意 **qianwen ≠ qwen**                                        |
+| **yuanbao**  | 全回填，复制按钮 hover 才渲染（走 DOM 兜底）                      | 重点看回复提取完整性；`[](@replace=N)` 占位符由代码 strip（见 decisions-log §14.2）                          |
 
 > gemini / deepseek 没有 stop 按钮，完成判定完全依赖信号 B，是验证的**高风险点**，务必用 `--headed` 现场观察。
 
@@ -110,5 +112,7 @@ npx tsx src/cli/index.ts run --provider qwen --prompt "用一句话介绍北京"
 3. `login --provider deepseek` + `run --provider deepseek --headed` —— 同国产，验证 `:has(path...)` 复制按钮
 4. `login --provider gemini` + `run --provider gemini --headed` —— 验证信号 B 单点依赖
 5. `login --provider chatgpt` / `claude` + `run ... --headed` —— 全验证收尾
+6. `login --provider qianwen` + `run --provider qianwen --headed` —— 国内版双域名，注意 ≠ qwen
+7. `login --provider yuanbao` + `run --provider yuanbao --headed` —— 元宝，验证 `[](@replace=N)` 占位符 strip
 
 把每一步的「终端 MARKDOWN 输出 + 异常」发回，我据此精修（尤其 qwen 输入框、gemini/deepseek 信号 B 调参）。

@@ -70,6 +70,8 @@ data/sessions/ storageState 存储
 GUI 运行时把关键事件（连接 8787 / 启停 / 登录 / 设置保存 / 重启 / 状态流重连）自动落盘到
 `data/debug/gui-events.log`（jsonl，gitignored，每次 GUI 启动以 `session:start` 分段）。
 
+在线探测诊断（hydration 耗时 / 各候选可见性 / online·offline 判定）落在同目录 `data/debug/session-watch.log`（2026-08-31 新增，排查「已过期」假阳性优先看，详见 decisions-log §17）；Core 子进程 stdout 在 `data/debug/core-stdio.log`（日志时间戳为 UTC，读时 +8h，见 decisions-log §12）。
+
 真机验收流程：
 ```bash
 npm run preelectron && npm run electron   # 带显示器机器，逐项点 G1-G11 后关窗

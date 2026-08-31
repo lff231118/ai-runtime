@@ -1,7 +1,7 @@
 # AI Runtime 使用手册（v2.0 · 暗紫 GUI 版）
 
 > 面向操作者 / 接手者（翠花及后续维护者）。
-> 本文基于 `master = ebc5414`（含 2026-08-29 暗紫主题 GUI 重设计）。
+> 本文基于 `master = bd87430`（含 2026-08-29 暗紫主题 GUI 重设计 + 2026-08-31 qianwen/yuanbao「已过期」假阳性修复）。
 > 风格：先讲怎么用，再标 **⚠️ 易踩坑** 和 **⚠️ 易混淆**——这两类是本手册重点，请特别留意。
 > 架构/决策细节见 `docs/decisions-log.md` 与 `docs/evidence/`。
 
@@ -114,10 +114,10 @@ AI Runtime 是一个 **Browser Runtime**：用 Playwright/Chromium 把 7 家 AI 
 
 ⚠️ **易踩坑**：翻 primary 后，输出会从纯文本变成**带 markdown 格式的文本**（含 `**粗体` / `# 标题` / 列表）。这是**信息量增加，不是丢失**，与 deepseek/qwen/chatgpt 翻 primary 时一致。下游若只想要纯文字，需自己做 render 或 strip。
 
-⚠️ **易踩坑（artifact 占位符）**：某些 provider 在长输出时会生成**文档/视频卡片占位符**，例如：
-- qianwen：`[(doc_common_card_1)]`（Word 文档卡片）
-- yuanbao：`[](@replace=N)`（引用占位符）
-primary 模式下的 `postProcess` 已**统一 strip** 这两类占位符（代码层防御，已 merge）。如果偶发还看到残留，先想到"是不是进了文档卡片场景"，**不是协议坏了**。
+⚠️ **易踩坑（artifact 占位符）**：某些 provider 在长输出时会生成**文档/视频卡片占位符**，代码层统一识别 **4 类**（千问 `[(doc_common_card_N)]` / 千问视频 `[(video_note_list_N)]` / 元宝 `[](@replace=N)` / 元宝 `[](@mark_underline=N)`），例如：
+- qianwen：`[(doc_common_card_1)]`（Word 文档卡片）、`[(video_note_list_N)]`（视频笔记卡片）
+- yuanbao：`[](@replace=N)`（引用占位符）、`[](@mark_underline=N)`（引用标注）
+primary 模式下的 `postProcess`（`stripArtifactReferenceTokens`）已**统一 strip** 这四类占位符（代码层防御，经注册表 `ARTIFACT_PATTERNS` 管理；翠花 2026-08-30 实测新增 video_note_list / @mark_underline 两类）。如果偶发还看到残留，先想到"是不是进了文档卡片场景"，**不是协议坏了**。
 
 ⚠️ **易混淆（极重要）**：`qwen` 和 `qianwen` 是**两个完全不同的 provider**！
 - `qwen` = 通义千问（通用/国际版）
@@ -150,7 +150,7 @@ primary 模式下的 `postProcess` 已**统一 strip** 这两类占位符（代�
 - 原因：Google 网络风控不确定性（曾撞 `429` / `ERR_CONNECTION_CLOSED`），属**出口 IP 信誉问题、非代码缺陷**。为其卡住整个项目进程不划算。
 - gemini 登录态失效时，`sessionValid=false` 有**三种并列读法**，均未 100% 排除：
   - (a) 真过期 / 未登录；
-  - (b) 慢水合致 `checkSessionValid` 在 5s 误读；
+  - (b) 在线探测误判（2026-08-31 修缮 #110 后 qianwen/yuanbao 的水合假阳性已修；但 qwen/gemini 仍受 `hasVisibleLoginButton` 把非登录元素误判为登录按钮影响，见 decisions-log §17）；
   - (c) 出口 IP 触发风控（含沙箱环境）。
   消除歧义需 re-login gemini 复测——属独立维护项，非代码缺陷。
 
@@ -195,10 +195,11 @@ primary 模式下的 `postProcess` 已**统一 strip** 这两类占位符（代�
 | GUI 点啥都没反应 / 底部显示「Core 未连通」 | Core 服务没起或端口断了 → 点「重新检测」；Core 是 GUI 主进程 spawn 的独立 node |
 | 调 CLI 返回失败 | 浏览器没点「启动」？Core 没连通？（见 §3 易踩坑） |
 | 改了代理不生效 | 没点「重启浏览器」？设置页应有黄字提示 |
-| 输出里看到 `[](@replace=N)` 或 `[(doc_common_card_1)]` | 占位符 strip 偶发漏？还是进了文档卡片场景 → 见 §7 |
+| 输出里看到 `[](@replace=N)` / `[(doc_common_card_1)]` / `[(video_note_list_N)]` / `[](@mark_underline=N)` | 占位符 strip 偶发漏？还是进了文档卡片场景 → 见 §7（4 类占位符由代码统一 strip） |
 | 非中文回复乱码 | claude CP1252 启发式，见 §9.4 |
 | **模型回复乱码 / ◆◆◆◆◆ 钻石问号 / 「无法识别你的消息」** | **Windows curl/CLI 中文编码炸裂！** 终端 GBK 污染了 UTF-8 payload（`agent-integration-guide.md` §3.2 有完整说明与正确姿势）。**中文 prompt 禁止 curl 内联，必须走文件投递 `--data-binary @body.json`**。Python/Node.js 调用不受影响 |
 | gemini 总失败 / 显示已过期 | 风控 / 过期，shadow 是有意决定，见 §9.1 |
+| 在线状态页某 provider 报「已过期」但 `/run` 实际能调通 | 可能是「已过期」**假阳性**（探测未等水合 / `hasVisibleLoginButton` 误判，见 decisions-log §17）→ 先看 `data/debug/session-watch.log`，必要时重登 |
 | 元宝输出混进推理类文本 | 可能进了深度思考，守卫未拦截，见 §9.2 |
 | 改了代码 GUI 没变 | 没重建（只改源码不跑 preelectron&&pack 不生效），见 §1/§10 |
 
@@ -207,7 +208,7 @@ primary 模式下的 `postProcess` 已**统一 strip** 这两类占位符（代�
 ## 12. 仓库与版本
 
 - 仓库：`lff231118/ai-runtime`
-- `master = ebc5414`（GitHub 同步，三处一致：本地 HEAD / origin / 远程）
+- `master = bd87430`（GitHub 同步，三处一致：本地 HEAD / origin / 远程）
 - 决策细节：`docs/decisions-log.md`（§1 provider 格局 / §2 CP1252 / §13 #110 诚实边界 / §14 元宝&千问翻 primary）
 - 评估报告：`docs/evidence/`（元宝翻 primary 评估 plan/report/overview）
 - 应用形态：Electron + Playwright/Chromium 封装 7 家 provider，可构建（`AI Runtime.exe`）、可分发。

@@ -12,7 +12,7 @@
 | Node.js | ≥ 18（当前 22.22.2 ✅） | 已就绪 |
 | 依赖 | `playwright / commander / turndown / tsx / typescript` | 已 `npm install` ✅ |
 | **Chromium 浏览器** | 之前安装时跳过了浏览器下载，需单独装一次 | ⚠️ 需执行 |
-| 网络 | 能正常访问对应站点（**国产 qwen / deepseek 无需代理**） | 需自备 |
+| 网络 | 能正常访问对应站点（**国产 qwen / deepseek / qianwen / yuanbao 均无需代理**） | 需自备 |
 | 账号 | 各站点各需一个能手动登录的账号 | 需自备 |
 
 首次（或换机器）补装浏览器：
@@ -29,7 +29,7 @@ npx playwright install chromium
 ```bash
 cd /d D:\vscodeworkefile\workbuddy\ai-runtime
 
-# 全跑（默认 5 个 Provider 全部验证）
+# 全跑（支持全部 7 家 Provider）
 npm run verify:p-1
 
 # 只跑指定 Provider（逗号多选）
@@ -106,7 +106,7 @@ div[role="button"]:has(path[d^="M6.14929 4.02032"])
 
 ## 六、要在哪几个 Provider 上测
 
-脚本内置 **5 个**：`chatgpt` / `claude` / `gemini` / `qwen`（通义千问）/ `deepseek`。
+脚本**动态支持全部 7 家**：`chatgpt` / `claude` / `gemini` / `qwen`（通义千问）/ `deepseek` / `qianwen`（千问国内版）/ `yuanbao`（腾讯元宝）——通过 `--provider` 指定，不再硬编码 5 个（早期 `feasibility.ts` 确为 5 家硬编码，现已改为读取 `TARGETS` 数组覆盖全部 7 家）。
 
 | Provider | 是否需要代理 | 备注 |
 |---|---|---|
@@ -115,6 +115,8 @@ div[role="button"]:has(path[d^="M6.14929 4.02032"])
 | gemini | 视网络 | 用 Google 账号，容器定位难（可留空） |
 | **qwen** | **无需** | 国产，易测 |
 | **deepseek** | **无需** | 国产，易测；复制按钮用 `:has(path...)` 技巧 |
+| **qianwen** | **无需** | 国产（千问国内版双域名），易测；注意 ≠ qwen |
+| **yuanbao** | **无需** | 国产（腾讯元宝），易测；`[](@replace=N)` 占位符由代码 strip |
 
 每个都要确认这三件事，任一不过关在 `notes` 里记下：
 1. **反检测**：能否稳定登录、不被风控/验证码拦截？

@@ -1,7 +1,7 @@
 # AI Runtime — Agent 调用使用文档（外部集成指南）
 
 > 适用对象：需要把 AI Runtime 当作"模型执行节点"来调用的外部 Agent（如 Hermes、OpenClaw）。
-> 适用版本：AI Runtime v2（`dist/cli/index.js` + `RuntimeHttpServer`，commit `d9db531` 起）。
+> 适用版本：AI Runtime v2（`dist/cli/index.js` + `RuntimeHttpServer`，commit `bd87430` 起）。
 
 ## 0. 一句话结论
 
@@ -170,12 +170,12 @@ node "<AI Runtime 安装目录>/resources/app/dist/cli/index.js" run \
 - **`gemini` 不稳定**：Google 风控可能触发 429，不建议作为主力节点（见项目 `docs/decisions-log.md` §1）。其余 6 个 provider（均为 primary）稳定可用。
 - **WSL / OpenClaw 网络**：WSL2 的 `127.0.0.1` 默认与 Windows 主机网络隔离，直接访问 `127.0.0.1:8787` 可能连不上。解决：用 Windows 主机 IP（WSL 内通常取 `cat /etc/resolv.conf` 的 nameserver 地址）代替 `127.0.0.1`；或确认 Win11 的 WSL `localhostForwarding` 已开启。Windows 本机的 Hermes 直接用 `127.0.0.1` 即可。
 - **首次 / 冷启动较慢**：浏览器从零开 + 页面加载 + 模型思考，单次可能 30s~数分钟；常驻复用后通常快很多。调用方 `timeout` 设大一些（≥ 600s）。
-- **服务端 `/run` 等待硬上限 120s（primary provider）**：chatgpt/claude/deepseek/qwen 走信号 C（网络权威），`waitForResponse` 整体硬上限 **120s**（`WAIT_RESPONSE_HARD_CAP_MS`）。当某 provider 的 DOM 容器选择器失效时，网络通道会兜底补全慢速回复——**qwen 实测 ~98.5s 属合法耗时，不是卡死**。所以调用方客户端超时**绝不能设 90s**（那是 shadow/gemini 的旧约定），须 ≥120s（本指南示例用 600s，已留足余量）。shadow provider（gemini）仍走信号 B，最长 90s。
+- **服务端 `/run` 等待硬上限 120s（primary provider）**：chatgpt/claude/deepseek/qwen/qianwen/yuanbao 走信号 C（网络权威），`waitForResponse` 整体硬上限 **120s**（`WAIT_RESPONSE_HARD_CAP_MS`）。当某 provider 的 DOM 容器选择器失效时，网络通道会兜底补全慢速回复——**qwen 实测 ~98.5s 属合法耗时，不是卡死**。所以调用方客户端超时**绝不能设 90s**（那是 shadow/gemini 的旧约定），须 ≥120s（本指南示例用 600s，已留足余量）。shadow provider（gemini）仍走信号 B，最长 90s。
 - **`/run` 响应 `truncated` 字段（2026-08-26 新增）**：`true` 表示返回内容**可能不完整**。⚠️ **语义分叉（调用方务必注意）**：`truncated:true` **无法从一个布尔精确区分根因**——既可能来自「网络捕获 120s 硬上限被迫截断兜底」（见上条硬上限），也可能来自「网络中断 / 解析失败」。因此调用方应把它统一理解为「结果可能不完整，需谨慎处理或重试」，**不要**写死「`truncated:true` = 超时」的逻辑分支；正常完整收尾恒为 `truncated:false`。详细注释见 `src/providers/base.ts` 的 `CaptureAnswerResult.truncated`。
 
-  - ⚠️ **shadow provider（当前仅 gemini）例外——`truncated` 恒为 `false`**：gemini 走 shadow 模式，对外 `text` **恒取自 DOM（selText，权威）**，其完整性不受网络捕获超时影响；网络捕获在 shadow 下仅用于记相似度（Step 3 对照），其 15s 软超时（`SHADOW_NET_TIMEOUT_MS`）触发**不代表**用户拿到的内容被截断。故 `captureAnswer` 在 shadow 分支把 `truncated` 固定写死为 `false`，**绝不**沿用 `net.result?.complete === false`——否则会系统性地把 gemini 正常长回复误报为 `truncated:true`（假阳性）。**该字段仅对 primary provider（chatgpt/claude/deepseek/qwen）有意义。** 翠花对照组若覆盖 gemini，应断言其 `truncated` 始终 `false`，而非 `true`。
+  - ⚠️ **shadow provider（当前仅 gemini）例外——`truncated` 恒为 `false`**：gemini 走 shadow 模式，对外 `text` **恒取自 DOM（selText，权威）**，其完整性不受网络捕获超时影响；网络捕获在 shadow 下仅用于记相似度（Step 3 对照），其 15s 软超时（`SHADOW_NET_TIMEOUT_MS`）触发**不代表**用户拿到的内容被截断。故 `captureAnswer` 在 shadow 分支把 `truncated` 固定写死为 `false`，**绝不**沿用 `net.result?.complete === false`——否则会系统性地把 gemini 正常长回复误报为 `truncated:true`（假阳性）。**该字段仅对 primary provider（chatgpt/claude/deepseek/qwen/qianwen/yuanbao）有意义。** 翠花对照组若覆盖 gemini，应断言其 `truncated` 始终 `false`，而非 `true`。
 - **可见窗口（行为变更，2026-08-26）**：浏览器是 headed（可见）的。自本版起 `control/start` **默认静默**（`offscreen` 默认 `true`）——后台 Agent 调用开箱即无窗口弹出。若调试需看浏览器，显式传 `{"offscreen": false}` 才显示。这是一次**行为变更**（旧版默认可见），外部消费者需注意：沿用旧空 body 调用现在会得到静默行为。
-- **排错日志**：Core 输出落在 `core-stdio.log`。**注意路径**：开发运行时是仓库根 `data/debug/core-stdio.log`；用打包后的 `AI Runtime.exe` 跑时，实际在 `release/win-unpacked/resources/app/data/debug/core-stdio.log`（即 `resources/app/` 之下，文档之前少写了一层 `resources/app`）。GUI 事件在同级 `gui-events.log`。调用异常时先看这两个文件。
+- **排错日志**：Core 输出落在 `core-stdio.log`。**注意路径**：开发运行时是仓库根 `data/debug/core-stdio.log`；用打包后的 `AI Runtime.exe` 跑时，实际在 `release/win-unpacked/resources/app/data/debug/core-stdio.log`（即 `resources/app/` 之下，文档之前少写了一层 `resources/app`）。GUI 事件在同级 `gui-events.log`；在线探测诊断（hydration 耗时 / 各候选可见性 / online·offline 判定）无条件落在同目录 `session-watch.log`（2026-08-31 新增，排查「已过期」假阳性时优先看，详见 decisions-log §17）。调用异常时先看这三个文件。
 - **Windows curl / CLI 中文编码炸裂（2026-08-30 翠花实测确认）**：在 Windows git-bash / CMD / PowerShell 中用 curl `-d` 内联中文 prompt（如 `curl ... -d '{"prompt":"你好"}'`），终端 GBK 编码会污染 UTF-8 payload → 服务端收到乱码 → 模型输出 ◆◆◆◆◆ 钻石问号（Moji-bake）。**根因是终端编码不是 UTF-8，不是 AI Runtime 的 bug。** 解决方案：**中文 prompt 一律走文件投递**（`--data-binary @body.json`，body.json 为 UTF-8 无 BOM），见 §3.2 curl 示例。Python / Node.js SDK 不受影响（进程内正确处理 UTF-8）。诊断特征：模型回复开头出现「你发的消息我无法识别」/ 乱码重复 / ◆◆ 字符。
 
 ## 8. 错误处理速查
@@ -188,6 +188,7 @@ node "<AI Runtime 安装目录>/resources/app/dist/cli/index.js" run \
 | `/run` 返回 `{ok:false, code:"SESSION_INVALID"}` | 该 provider 登录态失效（页面跳登录页）→ **人工重新登录一次**；本调用会把该 provider 在 `/api/providers` 里的状态翻成 `expired`，不再虚假报 `online` |
 | `/run` 返回 `{ok:false, code:"RUN_FAILED"}` | 其它运行期错误，看 `message` 字段定位 |
 | `/api/providers` 里某 provider = `expired` | 登录态过期（≠ 没登录过）。先人工重登，再调用 |
+| `/api/providers` 里某 provider 报 `expired` 但 `/run` 实际能调通 | 可能是「已过期」**假阳性**（探测未等水合 / `hasVisibleLoginButton` 误判，见 decisions-log §17）——先查 `data/debug/session-watch.log` 的 `result` / `stillOnLogin` 字段，必要时重登确认 |
 | `/api/providers` 里某 provider 报 `online` 但调用失败 | `online` 是「尽力而为」：基于 session 文件存在 + 在线探测，探测窗口内可能乐观误报。调用方**务必处理 `/run` 的 `ok:false`**，不要盲信 `online` |
 | `/run` 走完但超时 / 停在登录 | 该 provider 未登录 → 人工登一次 |
 | `404 not found` | 路径 / 方法拼错，对照 §5 |
@@ -199,16 +200,18 @@ node "<AI Runtime 安装目录>/resources/app/dist/cli/index.js" run \
 
 ## 9. 占位符防御：在调用侧要求「纯文字回复」（第一层）
 
-千问（primary）与元宝（primary / shadow）在回复里可能透出 **文档 / 图片卡片占位符**，会裸奔进网络捕获文本、污染纯文字对比：
+千问（qianwen，primary）与元宝（yuanbao，primary）在回复里可能透出 **文档 / 视频 / 图片卡片占位符**，会裸奔进网络捕获文本、污染纯文字对比。代码（`src/network/protocols.ts` 的 `stripArtifactReferenceTokens`）当前统一识别 **4 类**：
 
 - 千问：`[(doc_common_card_N)]`（Word / PDF 文档卡片引用，非图片）
+- 千问：`[(video_note_list_N)]`（视频笔记卡片引用）
 - 元宝：`[](@replace=N)`（结尾引用占位符）
+- 元宝：`[](@mark_underline=N)`（引用标注占位符）
 
-两类占位符**不含正文内容**，且文档 / 图片附件 URL 本身不进网络文本 —— 一旦发生会让双轨相似度丢分（此前真机双轨已实测）。
+四类占位符**不含正文内容**——一旦发生会让双轨相似度丢分（此前真机双轨已实测）。
 
 **两层防御（缺一不可）**：
 
-1. **第一层（调用侧，本指南职责）**：向 `{prompt}` 追加一句「请用纯文字回复，不要生成文档 / 图片 / 卡片附件」。能从源头避免 provider 产生卡片，也避免文档 / 图片占用回复主体 —— 最高信号、最干净的方案。
-2. **第二层（代码兜底）**：`src/network/protocols.ts` 的 `stripArtifactReferenceTokens` 作为 `QIANWEN_PROTOCOL` / `YUANBAO_PROTOCOL` 的 `postProcess`，对所有 type 统一剔除这两类占位符（仅删 token，相邻正文不损）。即使第一层漏掉，脏文本也会被收口。
+1. **第一层（调用侧，本指南职责）**：向 `{prompt}` 追加一句「请用纯文字回复，不要生成文档 / 图片 / 卡片附件」。能从源头避免 provider 产生卡片——最高信号、最干净的方案。
+2. **第二层（代码兜底）**：`stripArtifactReferenceTokens` 作为 `QIANWEN_PROTOCOL` / `YUANBAO_PROTOCOL` 的 `postProcess`，对上面 4 类占位符统一剔除（仅删 token，相邻正文不损）。剥离模式经**注册表**管理：`ARTIFACT_PATTERNS` 初始含「千问文档卡片」+「元宝 `@replace`」两类，运行时经 `registerArtifactPattern()` 再追加「千问视频卡片 `video_note_list`」+「元宝 `@mark_underline`」两类（注册时强制 `g` 标志 fail-fast）。新增 provider 的占位符只需调 `registerArtifactPattern()` 登记，无需改核心逻辑；翠花 2026-08-30 实测后已追加后两类。
 
 > 经验：属「绕过坑」而非代码缺陷 —— 用户 / 上游 Agent 使用时主动要求纯文字即可，无需为 churn。两层都到位后，这类占位符不会再影响验收。

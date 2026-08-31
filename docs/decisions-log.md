@@ -306,3 +306,14 @@
 - **排队机制（翠花①代码层扩展的否决）**：隐式重试，项目最忌讳的隐式机制。并发靠 "串行投递 + 409 拒绝" 解决，不为 "未来可能的并发" 预铺排队基础设施。
 - **CI（①对应否决）**：仅为 markdown 一致性检查养流水线不划算（见 §15.1）。
 - **常驻泄露扫描（⑥对应否决）**：现状 `data/sessions/`、`.env` 已忽略达标；"定期扫描" 又是常驻机制，犯了跟定期探测同样的病。
+
+---
+
+## 17. 已知未收口问题：hasVisibleLoginButton 对 qwen / gemini 误判在线状态（2026-08-31 发现）
+
+> 与 §13「待办追踪」同源：开放问题留痕，不阻塞提交，避免半年后重复排查。
+
+- **现象**：在线探测 `checkSessionValid` 中，qwen（候选 `textarea.message-input-textarea`）与 gemini（候选 `div[contenteditable="true"]`）每轮均命中输入框（`visible:true`）但 `stillOnLogin:true` → 判 `offline`。二者输入框实际可见，且 qwen 经翠花实测可正常调用，说明 `hasVisibleLoginButton()` 把某非登录元素（疑似账户菜单 / 头像按钮）误判为登录按钮。
+- **与 #110「800ms 未水合」假阳性的区别**：性质不同。本次 #110 修复（2026-08-31，见对应 commit）只解决 qianwen/yuanbao 因水合不足导致的误判，不覆盖 `hasVisibleLoginButton` 误判。qwen/gemini 的 `offline` 在修复前后一致存在，属独立问题。
+- **待办**：单独排查 `hasVisibleLoginButton` 选择器 / 判定逻辑，或确认 qwen/gemini 真有登录态异常。
+- **证据**：`data/debug/session-watch.log`（2026-08-31 运行，GUI 启动 + 点「启动运行时」后 SessionWatcher 每 60s 一轮探测的原始落盘）。

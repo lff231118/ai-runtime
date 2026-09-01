@@ -389,16 +389,31 @@ export abstract class BaseWebChatAdapter implements ProviderAdapter {
       const beforeClick = await this.scanKeywordNodes(page, MODEL_LABELS.concat(TASK_MODE_LABELS));
       this.pinModelTrace(`点击触发器前可见节点=${JSON.stringify(beforeClick)}`);
 
-      await triggerLocator
-        .first()
-        .click({ timeout: 3000 })
-        .catch((e) => this.pinModelTrace(`点击触发器失败: ${String(e).split('\n')[0].slice(0, 200)}`));
+      // 点击前先让布局稳定：run B 实测触发器在点击窗口内从 y=1937 移到 y=847（页面仍在过渡/滚动），
+      // Playwright 稳定性检查因元素持续移动而超时(TimeoutError)。先 scrollIntoView + 显式等待再点击。
+      await triggerLocator.first().scrollIntoViewIfNeeded().catch(() => {});
+      await page.waitForTimeout(1000);
+      // 点击：加长超时 + 重试一次（首点仍因动画超时，二点通常在稳定后成功）
+      let triggerClicked = false;
+      for (let i = 0; i < 2 && !triggerClicked; i++) {
+        await triggerLocator
+          .first()
+          .click({ timeout: 5000 })
+          .then(() => { triggerClicked = true; })
+          .catch((e) => this.pinModelTrace(`点击触发器失败(第${i + 1}次): ${String(e).split('\n')[0].slice(0, 200)}`));
+        if (!triggerClicked) await page.waitForTimeout(800);
+      }
       await page.waitForTimeout(400); // 等下拉渲染
 
       // 取证：点击触发器后，下拉到底开了没有？与 beforeClick 对照，区分
       // (a) 没开下拉 (b) 开了但位置不在预期 (c) 开了被过滤踢掉 (d) 合成 click 没触发框架事件（前后毫无变化）
       const afterClick = await this.scanKeywordNodes(page, MODEL_LABELS.concat(TASK_MODE_LABELS));
       this.pinModelTrace(`点击触发器后可见节点=${JSON.stringify(afterClick)}`);
+
+      // 左栏(模式 radio)可能比右栏(模型版本)渲染得晚，多等一段再抓全量面板/radio，避免像 run A 那样漏掉左栏
+      await page.waitForTimeout(800);
+      const afterClickLate = await this.scanKeywordNodes(page, MODEL_LABELS.concat(TASK_MODE_LABELS));
+      this.pinModelTrace(`点击触发器后+800ms可见节点=${JSON.stringify(afterClickLate)}`);
 
       // 取证（关键）：元宝下拉是双栏面板——左=对话模式(快速回答/深度思考/专家模式)，右=模型版本(Hy4/Hy3/DeepSeek)。
       // 上一轮只抓到 z-[2500] 右栏，左栏(含快速回答)漏掉了。这里全量 dump 所有"面板级"容器(高 z-index/绝对定位)的叶子文本，

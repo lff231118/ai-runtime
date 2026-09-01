@@ -363,16 +363,109 @@ export abstract class BaseWebChatAdapter implements ProviderAdapter {
         return;
       }
 
-      // 当前模型非目标 → 点模型下拉触发器展开，再点目标选项（两步都 best-effort）
+      // 当前模型非目标 → 点模型下拉触发器展开，再点目标选项（两步都 best-effort，失败各自落盘证据）
       const trigger = modelNodes[0];
       this.dbg(`modelPin: 当前模型「${trigger.text}」≠「${optionText}」→ 尝试切换`);
-      await page.locator(`text=${trigger.text}`).first().click({ timeout: 3000 }).catch(() => {});
+      this.pinModelTrace(`切换开始: 当前=${trigger.text} 目标=${optionText}`);
+      await page
+        .locator(`text=${trigger.text}`)
+        .first()
+        .click({ timeout: 3000 })
+        .catch((e) => this.pinModelTrace(`点击触发器失败: ${String(e).split('\n')[0].slice(0, 200)}`));
       await page.waitForTimeout(400); // 等下拉渲染
-      await page.getByText(optionText, { exact: true }).first().click({ timeout: 3000 }).catch(() => {});
-      this.dbg(`modelPin: 已尝试从「${trigger.text}」切换到「${optionText}」`);
+
+      // 二次扫描：下拉展开后，目标选项「应当」出现在可见节点。
+      // 容错标准与首轮候选扫描一致（用 includes 而非严格相等），且必须排除隐藏测量节点
+      // （元宝那个 h-0 w-0 pointer-events-none 的 div 把所有标签串在一起，不排会恒为真）。
+      const expanded = await page
+        .evaluate((kws: string[]) =>
+          Array.from(document.querySelectorAll('*')).some((el) => {
+            const t = (el.textContent || '').trim();
+            if (!t || t.length > 40) return false;
+            if (!kws.some((k) => t.includes(k))) return false;
+            const cls = typeof el.className === 'string' ? el.className : '';
+            if (/pointer-events-none|(^|\s)h-0(\s|$)|(^|\s)w-0(\s|$)/.test(cls)) return false;
+            const r = (el as HTMLElement).getBoundingClientRect();
+            if (r.width === 0 || r.height === 0) return false;
+            return true;
+          }),
+          [optionText],
+        )
+        .catch(() => false);
+      this.pinModelTrace(`下拉展开后目标可见=${expanded}`);
+      if (!expanded) {
+        this.dbg('modelPin: ⚠️ 下拉展开后未找到目标选项文本 → 触发器定位可能不对（见 model-pin.log）');
+      }
+
+      await page
+        .getByText(optionText, { exact: true })
+        .first()
+        .click({ timeout: 3000 })
+        .catch((e) => this.pinModelTrace(`点击目标选项失败: ${String(e).split('\n')[0].slice(0, 200)}`));
+
+      // 成败校验：复用首轮同一套候选扫描（MODEL_LABELS 过滤 + 排除任务域 + 排除隐藏节点），
+      // 直接看「模型域触发器现在的文本是否变成 optionText」——这才是真正回答切换是否成功的信号，
+      // 不依赖任何未经验证的 CSS 状态标记（该触发器是纯文本 div，不带 aria-pressed/active/selected）。
+      // 用 waitForFunction 轮询到文本变化或 2s 超时，给 SPA 重渲染留时间（避免「点中了但还没渲染」误判）。
+      let switched = false;
+      try {
+        await page.waitForFunction(
+          (args: { model: string[]; task: string[]; opt: string }) =>
+            Array.from(document.querySelectorAll('*')).some((el) => {
+              const t = (el.textContent || '').trim();
+              if (!t || t.length > 40) return false;
+              if (!args.model.some((m) => t.includes(m))) return false;
+              if (args.task.some((m) => t.includes(m))) return false;
+              const cls = typeof el.className === 'string' ? el.className : '';
+              if (/pointer-events-none|(^|\s)h-0(\s|$)|(^|\s)w-0(\s|$)/.test(cls)) return false;
+              const r = (el as HTMLElement).getBoundingClientRect();
+              if (r.width === 0 || r.height === 0) return false;
+              return t.includes(args.opt);
+            }),
+          { model: MODEL_LABELS, task: TASK_MODE_LABELS, opt: optionText },
+          { timeout: 2000 },
+        );
+        switched = true;
+      } catch {
+        switched = false;
+      }
+      if (switched) {
+        this.dbg(`modelPin: ✅ 切换成功，当前模型已为「${optionText}」`);
+        this.pinModelTrace(`切换结果=成功 当前=${optionText}`);
+      } else {
+        // 失败也落盘证据：重跑首轮扫描，记录当前模型域节点文本，便于判定触发点错还是选项点不中
+        const after = await page
+          .evaluate((args: { model: string[]; task: string[] }) => {
+            const out: string[] = [];
+            for (const el of Array.from(document.querySelectorAll('*'))) {
+              const t = (el.textContent || '').trim();
+              if (!t || t.length > 40) continue;
+              if (!args.model.some((m) => t.includes(m))) continue;
+              if (args.task.some((m) => t.includes(m))) continue;
+              const cls = typeof el.className === 'string' ? el.className : '';
+              if (/pointer-events-none|(^|\s)h-0(\s|$)|(^|\s)w-0(\s|$)/.test(cls)) continue;
+              const r = (el as HTMLElement).getBoundingClientRect();
+              if (r.width === 0 || r.height === 0) continue;
+              out.push(t.slice(0, 30));
+            }
+            return Array.from(new Set(out));
+          }, { model: MODEL_LABELS, task: TASK_MODE_LABELS })
+          .catch(() => [] as string[]);
+        this.dbg(`modelPin: ❌ 切换失败，模型域当前节点文本=${JSON.stringify(after)}（已忽略，不影响发送）`);
+        this.pinModelTrace(`切换结果=失败 模型域当前文本=${JSON.stringify(after)}`);
+      }
     } catch (e) {
       this.dbg(`modelPin: 切换失败（已忽略，不影响发送）：${String(e).split('\n')[0].slice(0, 100)}`);
     }
+  }
+
+  /** 诊断落盘：模式钉选每一步证据写入 data/debug/model-pin.log（UTF-8），避免终端 GBK 截断吞掉 Playwright 原始报错 */
+  private pinModelTrace(msg: string): void {
+    try {
+      const dir = path.join(process.cwd(), 'data', 'debug');
+      fs.mkdirSync(dir, { recursive: true });
+      fs.appendFileSync(path.join(dir, 'model-pin.log'), `[${new Date().toISOString()}] ${msg}\n`);
+    } catch { /* 落盘失败不影响主流程 */ }
   }
 
   /** 回读输入框当前文本（textarea/input 取 value，contenteditable 取 textContent） */

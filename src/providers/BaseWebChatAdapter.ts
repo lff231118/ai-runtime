@@ -367,8 +367,24 @@ export abstract class BaseWebChatAdapter implements ProviderAdapter {
       const trigger = modelNodes[0];
       this.dbg(`modelPin: 当前模型「${trigger.text}」≠「${optionText}」→ 尝试切换`);
       this.pinModelTrace(`切换开始: 当前=${trigger.text} 目标=${optionText}`);
-      await page
-        .locator(`text=${trigger.text}`)
+
+      // 取证：旧选择器 text=${trigger.text} 实际解析到哪个元素（排查 "专家模式" 子串同时命中任务 pill「专家模式使用工具…」的歧义）
+      const fmLocator = page.locator(`text=${trigger.text}`).first();
+      const fmCls = await fmLocator.getAttribute('class').catch(() => '?');
+      const fmText = await fmLocator.innerText().catch(() => '?');
+      this.pinModelTrace(`[诊断] text=${trigger.text} 首个匹配 class="${String(fmCls).slice(0, 80)}" text="${String(fmText).slice(0, 40)}"`);
+
+      // 用触发器的真实 className 做类作用域点击，避免 text= 子串命中任务 pill
+      // （"专家模式" 同时是任务 pill「专家模式使用工具，处理多步任务」的前缀，子串匹配必歧义）
+      const triggerClsSel = `div.${trigger.cls.split(/\s+/).filter(Boolean).join('.')}`;
+      let triggerLocator = page.locator(triggerClsSel, { hasText: trigger.text });
+      if ((await triggerLocator.count()) === 0) {
+        this.pinModelTrace(`[诊断] 类作用域定位 0 命中(${triggerClsSel})，回退到 text=${trigger.text}`);
+        triggerLocator = fmLocator;
+      } else {
+        this.pinModelTrace(`[诊断] 类作用域定位命中 ${await triggerLocator.count()} 个(${triggerClsSel})`);
+      }
+      await triggerLocator
         .first()
         .click({ timeout: 3000 })
         .catch((e) => this.pinModelTrace(`点击触发器失败: ${String(e).split('\n')[0].slice(0, 200)}`));

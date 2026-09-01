@@ -384,11 +384,21 @@ export abstract class BaseWebChatAdapter implements ProviderAdapter {
       } else {
         this.pinModelTrace(`[诊断] 类作用域定位命中 ${await triggerLocator.count()} 个(${triggerClsSel})`);
       }
+
+      // 取证基线：点击触发器前，先拍一次同样标准的快照，供与点击后对照（看出多了/少了什么）
+      const beforeClick = await this.scanKeywordNodes(page, MODEL_LABELS.concat(TASK_MODE_LABELS));
+      this.pinModelTrace(`点击触发器前可见节点=${JSON.stringify(beforeClick)}`);
+
       await triggerLocator
         .first()
         .click({ timeout: 3000 })
         .catch((e) => this.pinModelTrace(`点击触发器失败: ${String(e).split('\n')[0].slice(0, 200)}`));
       await page.waitForTimeout(400); // 等下拉渲染
+
+      // 取证：点击触发器后，下拉到底开了没有？与 beforeClick 对照，区分
+      // (a) 没开下拉 (b) 开了但位置不在预期 (c) 开了被过滤踢掉 (d) 合成 click 没触发框架事件（前后毫无变化）
+      const afterClick = await this.scanKeywordNodes(page, MODEL_LABELS.concat(TASK_MODE_LABELS));
+      this.pinModelTrace(`点击触发器后可见节点=${JSON.stringify(afterClick)}`);
 
       // 二次扫描：下拉展开后，目标选项「应当」出现在可见节点。
       // 容错标准与首轮候选扫描一致（用 includes 而非严格相等），且必须排除隐藏测量节点
@@ -482,6 +492,34 @@ export abstract class BaseWebChatAdapter implements ProviderAdapter {
       fs.mkdirSync(dir, { recursive: true });
       fs.appendFileSync(path.join(dir, 'model-pin.log'), `[${new Date().toISOString()}] ${msg}\n`);
     } catch { /* 落盘失败不影响主流程 */ }
+  }
+
+  /** 诊断：扫描当前可见、非隐藏测量节点中含给定关键词的节点摘要（供 before/after 对照判断下拉开没开） */
+  private async scanKeywordNodes(
+    page: Page,
+    kws: string[],
+  ): Promise<Array<{ text: string; cls: string; rect: string }>> {
+    // 浏览器上下文执行，kws 必须显式传入（不能闭包引用 Node 侧变量）
+    return page
+      .evaluate((labels: string[]) => {
+        const out: Array<{ text: string; cls: string; rect: string }> = [];
+        for (const el of Array.from(document.querySelectorAll('*'))) {
+          const t = (el.textContent || '').trim();
+          if (!t || t.length > 40) continue;
+          if (!labels.some((k) => t.includes(k))) continue;
+          const cls = typeof el.className === 'string' ? el.className : '';
+          if (/pointer-events-none|(^|\s)h-0(\s|$)|(^|\s)w-0(\s|$)/.test(cls)) continue;
+          const r = (el as HTMLElement).getBoundingClientRect();
+          if (r.width === 0 || r.height === 0) continue;
+          out.push({
+            text: t.slice(0, 30),
+            cls: cls.slice(0, 60),
+            rect: `${Math.round(r.x)},${Math.round(r.y)} ${Math.round(r.width)}x${Math.round(r.height)}`,
+          });
+        }
+        return out.slice(0, 20);
+      }, kws)
+      .catch(() => [] as Array<{ text: string; cls: string; rect: string }>);
   }
 
   /** 回读输入框当前文本（textarea/input 取 value，contenteditable 取 textContent） */

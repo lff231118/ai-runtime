@@ -488,6 +488,76 @@ export abstract class BaseWebChatAdapter implements ProviderAdapter {
         )
         .catch(() => false);
       this.pinModelTrace(`下拉展开后目标可见=${expanded}`);
+
+      // —— run C 诊断：点「专家模式」chip 只开了模型详情卡(右栏)，没开模式菜单(左栏/快速回答) ——
+      // 假设(H4)：模式菜单由 chip 内 chevron/下拉箭头(无文字图标)打开；点文字只展开模型卡。
+      // 动作：① dump chip 子树+输入栏附近可开菜单元素(取证) ② 真实鼠标点击 chevron 中心，再判读快速回答是否出现。
+      const runC = await page
+        .evaluate((triggerCls: string) => {
+          const chip = Array.from(document.querySelectorAll(triggerCls)).find((el) =>
+            (el.textContent || '').includes('专家模式'),
+          ) as HTMLElement | undefined;
+          if (!chip) return { chipFound: false as const };
+          const cr = chip.getBoundingClientRect();
+          const descendants: Array<{ tag: string; cls: string; hasSvg: boolean; attrs: string; rect: string }> = [];
+          for (const el of Array.from(chip.querySelectorAll('*'))) {
+            const cls = typeof (el as HTMLElement).className === 'string' ? (el as HTMLElement).className : '';
+            const rr = (el as HTMLElement).getBoundingClientRect();
+            const attrs: string[] = [];
+            for (const a of Array.from((el as HTMLElement).attributes))
+              if (/aria-|role|data-state|haspopup/i.test(a.name)) attrs.push(`${a.name}=${a.value.slice(0, 30)}`);
+            descendants.push({ tag: el.tagName, cls: cls.slice(0, 70), hasSvg: el.tagName.toLowerCase() === 'svg' || !!el.querySelector('svg'), attrs: attrs.join(' '), rect: `${Math.round(rr.x)},${Math.round(rr.y)} ${Math.round(rr.width)}x${Math.round(rr.height)}` });
+          }
+          const cy = cr.y;
+          const openers: Array<{ tag: string; cls: string; ariaLabel: string; rect: string }> = [];
+          for (const el of Array.from(document.querySelectorAll('button,[role="button"],[aria-haspopup]'))) {
+            const al = (el as HTMLElement).getAttribute('aria-label') || '';
+            const hp = (el as HTMLElement).getAttribute('aria-haspopup');
+            const rr = (el as HTMLElement).getBoundingClientRect();
+            if (rr.width === 0 || rr.height === 0) continue;
+            if (Math.abs(rr.y - cy) > 120) continue;
+            if (!al && !hp && el.tagName !== 'BUTTON') continue;
+            openers.push({ tag: el.tagName, cls: (typeof (el as HTMLElement).className === 'string' ? (el as HTMLElement).className : '').slice(0, 70), ariaLabel: al.slice(0, 40), rect: `${Math.round(rr.x)},${Math.round(rr.y)} ${Math.round(rr.width)}x${Math.round(rr.height)}` });
+          }
+          const icon = Array.from(chip.querySelectorAll('*')).find(
+            (el) => (el.tagName.toLowerCase() === 'svg' || !!el.querySelector('svg')) && (el.textContent || '').trim().length === 0,
+          ) as HTMLElement | undefined;
+          let chevron: { x: number; y: number; cls: string } | null = null;
+          if (icon) { const ir = icon.getBoundingClientRect(); chevron = { x: Math.round(ir.x + ir.width / 2), y: Math.round(ir.y + ir.height / 2), cls: (typeof icon.className === 'string' ? icon.className : '').slice(0, 60) }; }
+          return { chipFound: true as const, chipRect: `${Math.round(cr.x)},${Math.round(cr.y)} ${Math.round(cr.width)}x${Math.round(cr.height)}`, descendants: descendants.slice(0, 25), openers: openers.slice(0, 25), chevron };
+        }, triggerClsSel)
+        .catch((e) => ({ chipFound: false as const, error: String(e).split('\n')[0].slice(0, 120) }));
+      this.pinModelTrace(`runC.chip诊断=${JSON.stringify(runC)}`);
+
+      if (runC && (runC as any).chevron) {
+        const c = (runC as any).chevron as { x: number; y: number; cls: string };
+        this.pinModelTrace(`runC.真实点击chevron=${JSON.stringify(c)}`);
+        await page.mouse.click(c.x, c.y).catch((e) => this.pinModelTrace(`runC.点击chevron失败: ${String(e).split('\n')[0].slice(0, 120)}`));
+        await page.waitForTimeout(800);
+        const afterChevron = await this.scanKeywordNodes(page, MODEL_LABELS.concat(TASK_MODE_LABELS));
+        this.pinModelTrace(`runC.点击chevron后可见节点=${JSON.stringify(afterChevron)}`);
+        const panelsC = await page
+          .evaluate(() => {
+            const out: Array<{ cls: string; rect: string; z: string; leaves: string[] }> = [];
+            for (const el of Array.from(document.querySelectorAll('*'))) {
+              const cs = getComputedStyle(el);
+              const cls = typeof (el as HTMLElement).className === 'string' ? (el as HTMLElement).className : '';
+              const isPanel = /z-\[/.test(cls) || (/fixed|absolute/.test(cs.position) && Number(cs.zIndex) > 100);
+              if (!isPanel) continue;
+              const r = (el as HTMLElement).getBoundingClientRect();
+              if (r.width < 20 || r.height < 20) continue;
+              const leaves: string[] = [];
+              const walk = (n: Element, d: number) => { if (d > 8) return; for (const cc of Array.from(n.children)) { const t = (cc.textContent || '').trim(); if (cc.children.length === 0 && t) leaves.push(t.slice(0, 50)); walk(cc, d + 1); } };
+              walk(el, 0);
+              if (leaves.length === 0) continue;
+              out.push({ cls: cls.slice(0, 80), rect: `${Math.round(r.x)},${Math.round(r.y)} ${Math.round(r.width)}x${Math.round(r.height)}`, z: cs.zIndex, leaves });
+            }
+            return out.slice(0, 12);
+          })
+          .catch(() => [] as Array<{ cls: string; rect: string; z: string; leaves: string[] }>);
+        this.pinModelTrace(`runC.点击chevron后全量面板=${JSON.stringify(panelsC)}`);
+      }
+
       if (!expanded) {
         this.dbg('modelPin: ⚠️ 下拉展开后未找到目标选项文本 → 触发器定位可能不对（见 model-pin.log）');
       }

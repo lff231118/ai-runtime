@@ -41,7 +41,7 @@ process.env.AIRUNTIME_HARD_CAP_MS = '99999';
 console.log(`settings.json={hardCapMs:18000}, env=99999    → resolveHardCapMs()=${resolveHardCapMs()} (期望 99999, env 优先)`);
 delete process.env.AIRUNTIME_HARD_CAP_MS;
 writeSettings(null);
-console.log(`settings.json=缺失,           env=unset     → resolveHardCapMs()=${resolveHardCapMs()} (期望 120000, 默认)`);
+console.log(`settings.json=缺失,           env=unset     → resolveHardCapMs()=${resolveHardCapMs()} (期望 180000, 默认)`);
 
 // ---------- 测试 2：hardTimer 是否独立于 waitMatched 触发 ----------
 // 复刻 10s/18s 关系：probe=2000ms, hardCap=4000ms, 响应在 3000ms 到达（>probe 且 <hardCap, 无 endMarker）。

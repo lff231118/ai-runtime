@@ -108,7 +108,7 @@ export class SettingsStore {
   get proxyPending(): boolean {
     return this.data.proxyPending === true;
   }
-  /** 响应硬上限（毫秒）。仅测试/诊断用，生产绝不设置（回落默认 120000）。 */
+  /** 响应硬上限（毫秒）。仅测试/诊断用，生产绝不设置（回落默认 180000）。 */
   get hardCapMs(): number | undefined {
     return this.data.hardCapMs;
   }

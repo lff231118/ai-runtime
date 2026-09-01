@@ -66,10 +66,10 @@ const SILENT_WINDOW_MS = 5_000;
  * 从 attach（beginNetworkCapture）起算：到时无论是否收尾，都返回已累积文本并标记 complete=false。
  *
  * 单一解析点 `resolveHardCapMs()`（见 src/config/hardCap.ts）：
- * 优先级 `env AIRUNTIME_HARD_CAP_MS` > `data/settings.json hardCapMs` > 默认 120000。
+ * 优先级 `env AIRUNTIME_HARD_CAP_MS` > `data/settings.json hardCapMs` > 默认 180000。
  * 保留 env 作快速覆盖；新增 settings.json 作为更稳健来源（env 在 UAC 提权链上不继承，
  * 而 settings.json 与 exe 同文件系统，绕开 env 透传不可靠，见 decisions-log §11）。仅测试用，
- * 生产绝不设置，默认 120000 零影响。
+ * 生产绝不设置，默认 180000 零影响。
  */
 const RESPONSE_HARD_CAP_MS = resolveHardCapMs();
 

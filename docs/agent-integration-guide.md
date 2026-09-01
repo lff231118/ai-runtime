@@ -69,7 +69,7 @@ Content-Type: application/json
 
 - `{provider}` ∈ `chatgpt` / `claude` / `gemini` / `deepseek` / `qwen` / `qianwen` / `yuanbao`
 - 请求体可选字段：`loginTimeoutMs`（默认 600000，即 10 分钟）、`debug: true`（排错时打印页面信息）
-- **`truncated` 字段（2026-08-26 新增）**：`true` 表示本次返回的结果**可能不完整**（如触发网络捕获 120s 硬上限被迫截断兜底）。⚠️ **语义分叉（重要）**：`truncated:true` 当前**无法精确区分具体原因**——它既可能对应「硬上限超时兜底截断」，也可能对应「网络中断 / 解析失败导致的不完整」。调用方应**统一视为「结果可能不完整，需谨慎 / 重试」**，**不要**隐含「`true` 就等于超时」的简化假设。正常完整收尾时 `truncated:false`。对应实现见 `src/providers/base.ts` 的 `CaptureAnswerResult.truncated` 注释。
+- **`truncated` 字段（2026-08-26 新增）**：`true` 表示本次返回的结果**可能不完整**（如触发网络捕获 180s 硬上限被迫截断兜底）。⚠️ **语义分叉（重要）**：`truncated:true` 当前**无法精确区分具体原因**——它既可能对应「硬上限超时兜底截断」，也可能对应「网络中断 / 解析失败导致的不完整」。调用方应**统一视为「结果可能不完整，需谨慎 / 重试」**，**不要**隐含「`true` 就等于超时」的简化假设。正常完整收尾时 `truncated:false`。对应实现见 `src/providers/base.ts` 的 `CaptureAnswerResult.truncated` 注释。
 
 #### 示例（curl）
 
@@ -170,8 +170,8 @@ node "<AI Runtime 安装目录>/resources/app/dist/cli/index.js" run \
 - **`gemini` 不稳定**：Google 风控可能触发 429，不建议作为主力节点（见项目 `docs/decisions-log.md` §1）。其余 6 个 provider（均为 primary）稳定可用。
 - **WSL / OpenClaw 网络**：WSL2 的 `127.0.0.1` 默认与 Windows 主机网络隔离，直接访问 `127.0.0.1:8787` 可能连不上。解决：用 Windows 主机 IP（WSL 内通常取 `cat /etc/resolv.conf` 的 nameserver 地址）代替 `127.0.0.1`；或确认 Win11 的 WSL `localhostForwarding` 已开启。Windows 本机的 Hermes 直接用 `127.0.0.1` 即可。
 - **首次 / 冷启动较慢**：浏览器从零开 + 页面加载 + 模型思考，单次可能 30s~数分钟；常驻复用后通常快很多。调用方 `timeout` 设大一些（≥ 600s）。
-- **服务端 `/run` 等待硬上限 120s（primary provider）**：chatgpt/claude/deepseek/qwen/qianwen/yuanbao 走信号 C（网络权威），`waitForResponse` 整体硬上限 **120s**（`WAIT_RESPONSE_HARD_CAP_MS`）。当某 provider 的 DOM 容器选择器失效时，网络通道会兜底补全慢速回复——**qwen 实测 ~98.5s 属合法耗时，不是卡死**。所以调用方客户端超时**绝不能设 90s**（那是 shadow/gemini 的旧约定），须 ≥120s（本指南示例用 600s，已留足余量）。shadow provider（gemini）仍走信号 B，最长 90s。
-- **`/run` 响应 `truncated` 字段（2026-08-26 新增）**：`true` 表示返回内容**可能不完整**。⚠️ **语义分叉（调用方务必注意）**：`truncated:true` **无法从一个布尔精确区分根因**——既可能来自「网络捕获 120s 硬上限被迫截断兜底」（见上条硬上限），也可能来自「网络中断 / 解析失败」。因此调用方应把它统一理解为「结果可能不完整，需谨慎处理或重试」，**不要**写死「`truncated:true` = 超时」的逻辑分支；正常完整收尾恒为 `truncated:false`。详细注释见 `src/providers/base.ts` 的 `CaptureAnswerResult.truncated`。
+- **服务端 `/run` 等待硬上限 180s（primary provider）**：chatgpt/claude/deepseek/qwen/qianwen/yuanbao 走信号 C（网络权威），`waitForResponse` 整体硬上限 **180s**（`WAIT_RESPONSE_HARD_CAP_MS`）。当某 provider 的 DOM 容器选择器失效时，网络通道会兜底补全慢速回复——**qwen 实测 ~98.5s 属合法耗时，不是卡死**。所以调用方客户端超时**绝不能设 90s**（那是 shadow/gemini 的旧约定），须 ≥180s（本指南示例用 600s，已留足余量）。shadow provider（gemini）仍走信号 B，最长 90s。
+- **`/run` 响应 `truncated` 字段（2026-08-26 新增）**：`true` 表示返回内容**可能不完整**。⚠️ **语义分叉（调用方务必注意）**：`truncated:true` **无法从一个布尔精确区分根因**——既可能来自「网络捕获 180s 硬上限被迫截断兜底」（见上条硬上限），也可能来自「网络中断 / 解析失败」。因此调用方应把它统一理解为「结果可能不完整，需谨慎处理或重试」，**不要**写死「`truncated:true` = 超时」的逻辑分支；正常完整收尾恒为 `truncated:false`。详细注释见 `src/providers/base.ts` 的 `CaptureAnswerResult.truncated`。
 
   - ⚠️ **shadow provider（当前仅 gemini）例外——`truncated` 恒为 `false`**：gemini 走 shadow 模式，对外 `text` **恒取自 DOM（selText，权威）**，其完整性不受网络捕获超时影响；网络捕获在 shadow 下仅用于记相似度（Step 3 对照），其 15s 软超时（`SHADOW_NET_TIMEOUT_MS`）触发**不代表**用户拿到的内容被截断。故 `captureAnswer` 在 shadow 分支把 `truncated` 固定写死为 `false`，**绝不**沿用 `net.result?.complete === false`——否则会系统性地把 gemini 正常长回复误报为 `truncated:true`（假阳性）。**该字段仅对 primary provider（chatgpt/claude/deepseek/qwen/qianwen/yuanbao）有意义。** 翠花对照组若覆盖 gemini，应断言其 `truncated` 始终 `false`，而非 `true`。
 - **可见窗口（行为变更，2026-08-26）**：浏览器是 headed（可见）的。自本版起 `control/start` **默认静默**（`offscreen` 默认 `true`）——后台 Agent 调用开箱即无窗口弹出。若调试需看浏览器，显式传 `{"offscreen": false}` 才显示。这是一次**行为变更**（旧版默认可见），外部消费者需注意：沿用旧空 body 调用现在会得到静默行为。

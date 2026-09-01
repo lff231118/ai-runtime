@@ -3,7 +3,7 @@ import { SettingsStore } from './settings.js';
 /**
  * 响应硬上限（毫秒）的**单一解析点**。
  *
- * 优先级：`env AIRUNTIME_HARD_CAP_MS` > `data/settings.json hardCapMs` > 默认 120000。
+ * 优先级：`env AIRUNTIME_HARD_CAP_MS` > `data/settings.json hardCapMs` > 默认 180000。
  *
  * 设计动机（见 decisions-log §11）：
  * - env 在「双击 exe → Core 子进程(spawn)」这条链上失稳——Windows UAC 提权会创建新令牌，
@@ -15,7 +15,7 @@ import { SettingsStore } from './settings.js';
  * 注意：本函数被模块级常量在加载期调用（同步读文件），SettingsStore.load 同步、且无副作用，
  * 可安全在模块初始化时调用。
  */
-const DEFAULT_HARD_CAP_MS = 120_000;
+const DEFAULT_HARD_CAP_MS = 180_000;
 
 export function resolveHardCapMs(): number {
   // ① env 优先（快速覆盖，CLI/调试方便）

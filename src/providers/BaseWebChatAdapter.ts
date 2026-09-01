@@ -29,7 +29,7 @@ const SEND_INPUT_WAIT_MS = 60_000;
  * 计算方式：从 start 起算的剩余预算 = max(0, HARD_CAP - elapsed)，确保整体 wall-clock ≤ 120s。
  */
 // 整体硬上限信封（呼应 ResponseListener.RESPONSE_HARD_CAP_MS）。
-// 单一解析点 `resolveHardCapMs()`（同 ResponseListener）：env > settings.json > 默认 120000。
+// 单一解析点 `resolveHardCapMs()`（同 ResponseListener）：env > settings.json > 默认 180000。
 // 与 ResponseListener 共享同一解析点，确保测试时两处一致收紧（见 decisions-log §11）。
 const WAIT_RESPONSE_HARD_CAP_MS = resolveHardCapMs();
 
@@ -654,7 +654,7 @@ export abstract class BaseWebChatAdapter implements ProviderAdapter {
     //   不能纯 fire-and-forget —— ExecutionEngine.finally 会立即 page.close()，
     //   放任网络 await 落空会导致 response.text() 因 navigated-away 失败，丢失 Step 3 相似度数据。
     // - primary：网络是权威输出，需要等流式完整，超时上限跟随 WAIT_RESPONSE_HARD_CAP_MS
-    //   （即 resolveHardCapMs()：env AIRUNTIME_HARD_CAP_MS > settings.json hardCapMs > 默认 120000）
+    //   （即 resolveHardCapMs()：env AIRUNTIME_HARD_CAP_MS > settings.json hardCapMs > 默认 180000）
     //   ——与 ResponseListener.RESPONSE_HARD_CAP_MS、waitForResponse 整体信封三处一致（同解析点），
     //   确保测试时调低/调高阈值三处同步生效，杜绝「硬编码 120s 抢在前触发」把本该继续等待的请求
     //   提前误判为截断。env 在 UAC 提权链上不继承，故以 settings.json 为可靠来源（见 decisions-log §11）。

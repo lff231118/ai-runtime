@@ -5,7 +5,7 @@
 ## 1. 前置
 
 - **构建**：双击 `release/win-unpacked/AI Runtime.exe`（已含全套 `[diag:*]` 诊断）。agent 无法自启 GUI，须 Silver/翠花在带显示器机器上 headed 跑。
-- **低阈值组（18s）**：打包产物 `data/settings.json` 须含 `"hardCapMs": 18000`（当前已手写进产物）；对照组前**先删此行**或重建默认（120000）。
+- **低阈值组（18s）**：打包产物 `data/settings.json` 须含 `"hardCapMs": 18000`（当前已手写进产物）；对照组前**先删此行**或重建默认（180000）。
 - **⚠️ 不同 prompt 规则（Silver 硬性）**：每次真机验证必须用**不同的、从未用过的**提示词，5 个 provider 绝不复用同一句；prompt 长度取中等（期望回答 ~200 字）。
 - **观测来源**：exe 控制台 + `core-stdio.log` 的 `[diag:*]` / `[diagnose]*` / `[run]` 行。
 

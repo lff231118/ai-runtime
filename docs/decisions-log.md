@@ -317,3 +317,30 @@
 - **与 #110「800ms 未水合」假阳性的区别**：性质不同。本次 #110 修复（2026-08-31，见对应 commit）只解决 qianwen/yuanbao 因水合不足导致的误判，不覆盖 `hasVisibleLoginButton` 误判。qwen/gemini 的 `offline` 在修复前后一致存在，属独立问题。
 - **待办**：单独排查 `hasVisibleLoginButton` 选择器 / 判定逻辑，或确认 qwen/gemini 真有登录态异常。
 - **证据**：`data/debug/session-watch.log`（2026-08-31 运行，GUI 启动 + 点「启动运行时」后 SessionWatcher 每 60s 一轮探测的原始落盘）。
+
+---
+
+## 18. 元宝「专家模式」被持久化 → /run 超时拿不到结果（2026-08-31 修复）
+
+> 与 §14 / USER_MANUAL §9.2 同源：把"深度思考/专家模式"那条开放风险从"未验证、靠运气不在默认路径"升级为"主动规避"。
+
+- **现象（用户报）**：agent 调元宝时自动进入"专家模式"，耗时长 / 结构不同 → 超时拿不到结果。
+- **根因（两层叠加）**：
+  1. `src/providers/yuanbao.ts` 的 `CONFIG` **无任何切换/锁定模型的动作**，`openNewChat` 仅 `goto(newChatUrl)` 后 `sendPrompt` 直接打字。运行时的"快速回答 / 深度思考 / 专家模式"完全由 `data/sessions/yuanbao.json` 里**被持久化的偏好**决定——session 文件实测含 `ModelInfoCacheV1` / `task_mode_bg_motion_enabled` 等 localStorage 键，印证"登录态保存时若处于专家模式，之后每次 /run 都继承"。
+  2. 专家模式慢且结构不同：SSE 在 reasoning 阶段就很长，常 **>120s 硬上限**（`WAIT_RESPONSE_HARD_CAP_MS=120000`）；`waitForResponse` 信号 C 的 `waitCompleteText(remaining)` 拿不到 `[DONE]` → `netPromise=false`，DOM 门禁 `.hyc-content-md-done` 在专家模式下类名也可能不同 → 两者皆败 → 抛"容器 60s 未出现且网络未匹配"或返回 `truncated` 部分文本。
+     - 注：`yuanbaoContentExtractor` 的 `type==='text'` 守卫对专家模式 reasoning 帧**正确排除**（不污染），故主因是**超时**而非结构污染。
+- **修复（2026-08-31）**：发送前**强制钉回「快速回答」**（已知默认、已验证路径，<120s）。
+  - `src/providers/base.ts`：`ProviderConfig` 新增可选 `modelPin?: { optionText: string }`。
+  - `src/providers/BaseWebChatAdapter.ts`：`sendPrompt` 开头调用 best-effort `pinModel(page)`——用**可见文本**定位「模型」下拉（不依赖易变 CSS class），当前已是目标模式则跳过，找不到/点击失败静默跳过（仅 dbg 日志，绝不抛错影响主流程）。
+  - `src/providers/yuanbao.ts`：启用 `modelPin: { optionText: '快速回答' }`。
+  - tsc 零错误。
+- **元宝真实 UI 结构（2026-08-31 headed 截图实证，关键）**：输入框上方是**两类互不相同**的控件，此前曾混淆，现已厘清：
+  - **①「模型」下拉（`快速回答 ▼` 触发）**：选项 = `快速回答` / `深度思考` / `专家模式`（同级，决定用哪个模型/模式；`专家模式` 即本 bug 根源）。底层模型（Hy3/Hy4 preview/DeepSeek）在二级下拉。
+  - **②「任务模式」pill 栏**：`AI 生图` / `写作` / `解题` / `深度研究` / `PPT 生成` / `数据分析` / `金融理财` / `更多`（并排直点，非下拉项）。
+  - ⚠️ **「深度思考」（①内）≠「深度研究」（②内）是两套正交维度**，命名相近极易误判——`pinModel` 据此分域：`MODEL_LABELS`（快速回答/深度思考/专家模式）可作触发器；`TASK_MODE_LABELS`（含深度研究等）列为**禁点名单**，绝不以之展开下拉，避免误点主动开启慢速模式。
+- **验证状态（2026-08-31 / 09-01 headed 实跑，全部通过）**：
+  - **L1 定位**：`modelPin: 候选节点数=9` 正确 dump 出模型触发器 + 任务 pill；当前为「快速回答」时打 `当前已是「快速回答」…跳过`。✅
+  - **L2 反向切换**：临时把 `optionText` 改为 `深度思考` 重跑，打 `当前模型「快速回答」≠「深度思考」→ 尝试切换` + `已尝试从「快速回答」切换到「深度思考」`；回复内容确变为深度思考产物（瑞利散射长文、1334 字）。证明 `trigger.click() → 展开 → getByText(optionText).click()` 整条点击链路真实可用。验完已改回 `optionText: '快速回答'`。✅
+  - 回归防护：`pinModel` 取触发器**只从模型域**（`modelNodes = candidates.filter(模型域 && !任务域)`），**永不盲点第一个候选**——DOM 顺序变化也不会误点亮深度研究。
+- **残留风险**：`modelPin` 仍靠文本定位，元宝若改 UI 文案（如"快速回答"改名）或 pin 失败，仍可能落入非默认模式（行为同修复前，不更糟，仅 dbg 告警）。§14 / §9.2 的"type 守卫未验证"结论在"专家模式被成功进入"场景下依然成立——本修复是**规避进入**而非验证守卫。
+- **类比先例**：chatgpt 用 `newChatUrl: 'https://chatgpt.com/?model=auto'` 钉模型（URL 参数法）；元宝无等价参数，故用 UI 文本定位法。

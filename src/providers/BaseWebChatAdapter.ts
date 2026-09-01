@@ -146,6 +146,10 @@ export abstract class BaseWebChatAdapter implements ProviderAdapter {
   }
 
   async sendPrompt(page: Page, prompt: string): Promise<void> {
+    // 发送前强制锁定对话模式（如元宝钉回「快速回答」），避免继承 storageState 里持久化的
+    // 专家/深度思考模式导致超时。best-effort：任何异常都吞掉，绝不阻断发送主流程。
+    await this.pinModel(page).catch(() => {});
+
     const sel = await this.resolveInputSelector(page);
     await page.waitForSelector(sel, { timeout: SEND_INPUT_WAIT_MS });
 
@@ -253,6 +257,122 @@ export abstract class BaseWebChatAdapter implements ProviderAdapter {
       await page.waitForTimeout(400);
     }
     return false;
+  }
+
+  /**
+   * 发送前强制锁定「模型」下拉（best-effort，绝不影响主流程）。
+   * 元宝 UI 实证（2026-08-31 headed dump，decisions-log §18）——输入框上方是两类**互不相同**的控件：
+   *   ① 模型下拉触发器：`<DIV class="flex shrink-0 items-center gap-2">快速回答</DIV>`（显示当前模型，点开才出选项）
+   *   ② 任务模式 pill：`<SPAN class="inline-flex h-7 items-center gap-1 ...">深度研究/写作/解题/AI 生图/PPT 生成/数据分析</SPAN>` + `更多`
+   * 本方法**只碰 ①**。②（尤其「深度研究」）一旦被误点会主动开启慢速模式 —— 那正是本要规避的故障，
+   * 故 TASK_MODE_LABELS 列为**禁点名单**，且无论如何都不做「盲点第一个候选」这种动作。
+   * SPA 渲染可能晚于 openNewChat → 先 waitForFunction 等水合；识别不到则 dump 候选后静默跳过。
+   */
+  private async pinModel(page: Page): Promise<void> {
+    const optionText = this.config.modelPin?.optionText;
+    if (!optionText) return;
+    /** 模型下拉里的选项文案（点击安全：点触发器只是展开下拉） */
+    const MODEL_LABELS = ['快速回答', '深度思考', '专家模式', optionText];
+    /** 任务模式 pill —— 禁点名单：点中会主动开启慢速模式，绝不作为触发器 */
+    const TASK_MODE_LABELS = ['AI 生图', '写作', '解题', '深度研究', 'PPT 生成', '数据分析', '金融理财', '更多'];
+    const ALL_KEYWORDS = [...new Set([...MODEL_LABELS, ...TASK_MODE_LABELS])];
+    try {
+      // 等水合：避免 openNewChat 刚导航完、模式栏尚未渲染就搜索（首轮实测命中「未定位到模式标签」）
+      await page
+        .waitForFunction(
+          (kws: string[]) =>
+            Array.from(document.querySelectorAll('*')).some((el) => {
+              const t = (el.textContent || '').trim();
+              return t.length > 0 && t.length <= 40 && kws.some((k) => t.includes(k));
+            }),
+          ALL_KEYWORDS,
+          { timeout: 3000 },
+        )
+        .catch(() => {});
+
+      const candidates = await page
+        .evaluate((kws: string[]) => {
+          const out: { tag: string; cls: string; text: string; active: boolean }[] = [];
+          for (const el of Array.from(document.querySelectorAll('*'))) {
+            const t = (el.textContent || '').trim();
+            if (!t || t.length > 40) continue;
+            if (!kws.some((k) => t.includes(k))) continue;
+            const cls = typeof el.className === 'string' ? el.className : '';
+            // 排除隐藏的测量节点（元宝有个 h-0 w-0 pointer-events-none 的 div 把所有标签串在一起）
+            if (/pointer-events-none|(^|\s)h-0(\s|$)|(^|\s)w-0(\s|$)/.test(cls)) continue;
+            const r = (el as HTMLElement).getBoundingClientRect();
+            if (r.width === 0 || r.height === 0) continue;
+            const active =
+              (el as HTMLElement).getAttribute('aria-pressed') === 'true' ||
+              (el as HTMLElement).getAttribute('data-state') === 'active' ||
+              /(^|\s)(active|selected|is-active)(\s|$)/.test(cls);
+            out.push({ tag: el.tagName, cls: cls.slice(0, 100), text: t.slice(0, 30), active });
+          }
+          const seen = new Set<string>();
+          const uniq: typeof out = [];
+          for (const c of out) if (!seen.has(c.text)) { seen.add(c.text); uniq.push(c); }
+          return uniq.slice(0, 20);
+        }, ALL_KEYWORDS)
+        .catch(() => [] as { tag: string; cls: string; text: string; active: boolean }[]);
+
+      this.dbg(`modelPin: 候选节点数=${candidates.length}`);
+      for (const c of candidates)
+        this.dbg(`modelPin:   <${c.tag} class="${c.cls}">${c.active ? ' [active]' : ''} ${c.text}`);
+
+      // 诊断：任务模式 pill 若处于激活态，会独立造成慢速（与模型下拉正交），只告警不干预
+      const activePill = candidates.find((c) => c.active && TASK_MODE_LABELS.some((m) => c.text.includes(m)));
+      if (activePill) {
+        this.dbg(`modelPin: ⚠️ 任务模式 pill「${activePill.text}」处于激活态，可能独立导致慢速（本方法不干预，见 decisions-log §18）`);
+      }
+
+      if (candidates.length === 0) {
+        // 关键词文本都找不到 → 触发器可能是图标（无文字）。dump 输入框附近的 clickable 节点辅助定位。
+        const near = await page
+          .evaluate(() => {
+            const input = document.querySelector('.ql-editor') as HTMLElement | null;
+            if (!input) return [] as { tag: string; cls: string; text: string }[];
+            const root = (input.closest('div')?.parentElement?.parentElement as HTMLElement) || input;
+            return Array.from(root.querySelectorAll('button,[role="button"],div'))
+              .slice(0, 40)
+              .map((el) => {
+                const cls = typeof el.className === 'string' ? el.className : '';
+                const text = ((el as HTMLElement).getAttribute('aria-label') || el.textContent || '').trim().slice(0, 30);
+                return { tag: el.tagName, cls: cls.slice(0, 100), text };
+              })
+              .filter((c) => c.text || c.cls);
+          })
+          .catch(() => [] as { tag: string; cls: string; text: string }[]);
+        this.dbg(`modelPin: 未定位到模式文本标签；输入框附近 clickable 节点数=${near.length}`);
+        for (const c of near) this.dbg(`modelPin:   <${c.tag} class="${c.cls}"> ${c.text}`);
+        this.dbg('modelPin: 跳过（如需切模式请据上述节点调整定位）');
+        return;
+      }
+
+      // 只在「模型下拉」域内识别触发器；任务模式 pill 一律排除，避免误点开启慢速模式
+      const modelNodes = candidates.filter(
+        (c) => MODEL_LABELS.some((m) => c.text.includes(m)) && !TASK_MODE_LABELS.some((m) => c.text.includes(m)),
+      );
+      if (modelNodes.length === 0) {
+        this.dbg('modelPin: 候选中无「模型下拉」节点（只有任务模式 pill）→ 跳过，绝不盲点非模型控件');
+        return;
+      }
+
+      const already = modelNodes.find((c) => c.text.includes(optionText));
+      if (already) {
+        this.dbg(`modelPin: 当前已是「${optionText}」（<${already.tag} class="${already.cls}">），跳过`);
+        return;
+      }
+
+      // 当前模型非目标 → 点模型下拉触发器展开，再点目标选项（两步都 best-effort）
+      const trigger = modelNodes[0];
+      this.dbg(`modelPin: 当前模型「${trigger.text}」≠「${optionText}」→ 尝试切换`);
+      await page.locator(`text=${trigger.text}`).first().click({ timeout: 3000 }).catch(() => {});
+      await page.waitForTimeout(400); // 等下拉渲染
+      await page.getByText(optionText, { exact: true }).first().click({ timeout: 3000 }).catch(() => {});
+      this.dbg(`modelPin: 已尝试从「${trigger.text}」切换到「${optionText}」`);
+    } catch (e) {
+      this.dbg(`modelPin: 切换失败（已忽略，不影响发送）：${String(e).split('\n')[0].slice(0, 100)}`);
+    }
   }
 
   /** 回读输入框当前文本（textarea/input 取 value，contenteditable 取 textContent） */

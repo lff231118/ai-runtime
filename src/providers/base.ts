@@ -45,6 +45,17 @@ export interface ProviderConfig {
    * 显式设置后覆盖全局，实现按 provider 灰度翻 primary 而不影响其余 provider。
    */
   captureMode?: CaptureMode;
+  /**
+   * 发送前强制锁定对话模式（best-effort，绝不影响主流程）。
+   * 用途：部分站点（如元宝）把「快速回答 / 深度思考 / 专家模式」偏好持久化进 storageState，
+   * 一旦保存登录态时处于非默认模式（如专家模式），之后每次 /run 都继承该模式 → 慢且结构不同 →
+   * 易触发 120s 硬上限超时拿不到结果。配置后，sendPrompt 在打字前尝试把模式切回 optionText。
+   * - 用可见文本定位模式下拉（不依赖易变 CSS class），仅当页面上能定位到模式标签时才介入；
+   * - 当前已是 optionText → 跳过（避免无谓点击/误触）；
+   * - 找不到标签 / 点击失败 → 静默跳过（仅 dbg 日志），绝不抛错。
+   * 选项文案以各站点真实 UI 为准（元宝：`快速回答` / `深度思考` / `专家模式`）。
+   */
+  modelPin?: { optionText: string };
 }
 
 /** 双轨提取结果（Step 2）：.text 为最终应返回的回复，其余字段供 Step 3 验证/调试 */

@@ -400,6 +400,60 @@ export abstract class BaseWebChatAdapter implements ProviderAdapter {
       const afterClick = await this.scanKeywordNodes(page, MODEL_LABELS.concat(TASK_MODE_LABELS));
       this.pinModelTrace(`点击触发器后可见节点=${JSON.stringify(afterClick)}`);
 
+      // 取证（关键）：元宝下拉是双栏面板——左=对话模式(快速回答/深度思考/专家模式)，右=模型版本(Hy4/Hy3/DeepSeek)。
+      // 上一轮只抓到 z-[2500] 右栏，左栏(含快速回答)漏掉了。这里全量 dump 所有"面板级"容器(高 z-index/绝对定位)的叶子文本，
+      // 确认左栏到底在哪、长什么样、为什么之前的扫描漏掉它。
+      const panels = await page
+        .evaluate(() => {
+          const out: Array<{ cls: string; rect: string; z: string; leaves: string[] }> = [];
+          for (const el of Array.from(document.querySelectorAll('*'))) {
+            const cs = getComputedStyle(el);
+            const cls = typeof (el as HTMLElement).className === 'string' ? (el as HTMLElement).className : '';
+            const isPanel = /z-\[/.test(cls) || (/fixed|absolute/.test(cs.position) && Number(cs.zIndex) > 100);
+            if (!isPanel) continue;
+            const r = (el as HTMLElement).getBoundingClientRect();
+            if (r.width < 20 || r.height < 20) continue;
+            const leaves: string[] = [];
+            const walk = (n: Element, d: number) => {
+              if (d > 8) return;
+              for (const c of Array.from(n.children)) {
+                const t = (c.textContent || '').trim();
+                if (c.children.length === 0 && t) leaves.push(t.slice(0, 50));
+                walk(c, d + 1);
+              }
+            };
+            walk(el, 0);
+            if (leaves.length === 0) continue;
+            out.push({ cls: cls.slice(0, 80), rect: `${Math.round(r.x)},${Math.round(r.y)} ${Math.round(r.width)}x${Math.round(r.height)}`, z: cs.zIndex, leaves });
+          }
+          return out.slice(0, 12);
+        })
+        .catch(() => [] as Array<{ cls: string; rect: string; z: string; leaves: string[] }>);
+      this.pinModelTrace(`打开的下拉全量面板=${JSON.stringify(panels)}`);
+
+      // 取证：精准定位 快速回答/深度思考/专家模式 各自的可点击元素(左栏模式 radio)，报告 class/rect/是否落在 popover 内
+      const modeTargets = await page
+        .evaluate((opts: string[]) => {
+          const res: Array<{ text: string; cls: string; rect: string; inPopover: boolean }> = [];
+          for (const opt of opts) {
+            const els = Array.from(document.querySelectorAll('*')).filter((el) => {
+              const t = (el.textContent || '').trim();
+              if (t !== opt) return false;
+              const r = (el as HTMLElement).getBoundingClientRect();
+              return r.width > 0 && r.height > 0;
+            });
+            for (const el of els.slice(0, 3)) {
+              const cls = typeof (el as HTMLElement).className === 'string' ? (el as HTMLElement).className : '';
+              const r = (el as HTMLElement).getBoundingClientRect();
+              const parentCls = (el.parentElement?.className || '').toString();
+              res.push({ text: opt, cls: cls.slice(0, 60), rect: `${Math.round(r.x)},${Math.round(r.y)} ${Math.round(r.width)}x${Math.round(r.height)}`, inPopover: /z-\[/.test(parentCls) || /z-\[/.test(cls) });
+            }
+          }
+          return res;
+        }, MODEL_LABELS)
+        .catch(() => [] as Array<{ text: string; cls: string; rect: string; inPopover: boolean }>);
+      this.pinModelTrace(`模式radio可点击目标=${JSON.stringify(modeTargets)}`);
+
       // 二次扫描：下拉展开后，目标选项「应当」出现在可见节点。
       // 容错标准与首轮候选扫描一致（用 includes 而非严格相等），且必须排除隐藏测量节点
       // （元宝那个 h-0 w-0 pointer-events-none 的 div 把所有标签串在一起，不排会恒为真）。

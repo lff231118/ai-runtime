@@ -37,8 +37,11 @@ const CONFIG: ProviderConfig = {
     'textarea',
   ],
   // Enter 发送（实测），不设 sendButtonSelector
-  // 水合窗口：Quill 编辑器需等待初始化
-  readyDelayMs: 2000,
+  // 水合窗口：Quill 编辑器需等待初始化。
+  // 默认路径（modelPin 未配置）无模型交互预热，openNewChat 之后编辑器有时 >2s 才就绪；
+  // 发送自检会因「文本写入但消息未进入会话区」失败（selector=div.ql-editor）。
+  // 提到 5000 恢复与旧探针模型交互相当的就绪余量（2026-09-02 实跑 RUN_FAILED 后定）。
+  readyDelayMs: 5000,
   // 信号 A：留空 → 信号 B（hyc-content-md-done 容器静默判完成）
   stopButtonSelector: '',
   // 复制按钮：实测 aria="复制"，但需精确父级限定（问题侧/AI 侧同名），待 hover 复扫

@@ -356,3 +356,11 @@
 - **已知代价（对外契约）**：抬高全局门禁 = 改动对调用方的契约，任何调用方若自设 <180s 超时会在其处先失败；翠花 `curl` 无超时不受影响。§11 / agent-integration-guide 已同步将"调用方客户端超时必须 ≥180s"写入。
 - **⚠️ 与 §18 关系**：§18 的"专家模式常 >120s 硬上限"分析基于**旧 120s 默认值**，仅作历史根因留存；本日默认值已上调至 180s，故该条"120s"不代表当前默认。
 - **下一步（B，严守"先测耗时定数字→再改→diff"）**：真机 headed 实测元宝快速回答 / 深度思考 / 专家模式三模式真实 elapsed，用实测中位数定 `providerHardCapMs` 映射表，再出 redesign 真实 diff 走审查。
+
+## 20. 元宝 pinModel 收口完成（2026-09-02，经独立 GitHub MCP 核验）
+
+- **收口结论**：yuanbao `pinModel` 前向兼容降级 + `pinModelTrace` 跨 provider 写盘副作用收口，commit `0548b2fe68454aa6fb37d9fb08ef83ffa71387fa`（6 files changed, +543/-5）经独立核验，**正式记为完成**。
+- **独立核验证据链（关键，本次过关的真正依据）**：Claude 使用**其自有 GitHub MCP 凭证**（非 work buddy 本机凭证）直接查询 GitHub API，确认：① `list_commits(master)` 返回的 HEAD 即 `0548b2f`；② `get_commit(full_patch)` 拉到的完整 diff 文件范围恰为 6 个（与 scoped 提交一致，无多无少）；③ 6 文件内容（含 4 个探针脚本全文、`BaseWebChatAdapter.ts` 三处 hunk）与 work buddy 之前贴出的"完整原文"逐字比对，零字符级出入；④ 三个应排除的无关文件（`docs/b-phase-yuanbao-mode-measurement.md` / `docs/cuihua-a-verify-test.md` / `verify-a-hardcap.ps1`）未出现在 GitHub 返回的 6 文件列表中。
+- **不计入本次核验通过依据的项（如实留痕）**：work buddy 本机凭证对该私有仓返回 404（`list_commits`/`get_commit` 404、`get_file_contents` "could not resolve ref master"），其改用的本地 `git ls-remote` / `git fetch`+`FETCH_HEAD` blob 互证——因两者同源于本机 git 客户端，**不构成独立证据源**，仅作本机侧交叉参考，不计入"独立核验通过"的依据。
+- **提交范围回顾**：`src/providers/BaseWebChatAdapter.ts`（L659 步3 trace 文案修正、L743 降级分支如实暴露 `switched`、L776 `pinModelTrace` 加 `AIRUNTIME_DEBUG!=='1'` 早返回）+ `docs/yuanbao-modelpin-closeout-report.md` + 四轮复跑脚本 `reprobe-yuanbao.bat`/`reprobe-modelpin.cjs` + 诊断遗留归档 `probe-yuanbao-modelpin.bat`/`.ps1`。`yuanbao.ts` 保持出厂默认不钉。
+- **后续**：GUI 元宝模式下拉 #161 仍独立任务，本次未建。

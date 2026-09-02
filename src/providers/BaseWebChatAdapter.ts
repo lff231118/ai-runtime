@@ -489,119 +489,118 @@ export abstract class BaseWebChatAdapter implements ProviderAdapter {
         .catch(() => false);
       this.pinModelTrace(`下拉展开后目标可见=${expanded}`);
 
-      // —— run D 诊断：H4(chevron) 已被 run C 证伪，改验 H5(切换模型按钮) ——
-      // run C 铁证：chip 内"chevron"(x:318,y:823) 实为 BUTTON[aria-label="添加"]（加号/上传按钮），
-      //   点它开的是【上传菜单】(上传图片/本地文件/粘贴文档)，不是模式菜单；左栏模式菜单从未被触发。
-      //   真正的模式菜单开关 = openers 里的 BUTTON[aria-label="切换模型"] (rect 353,809 96x28)。
-      // H5(待证)：点「切换模型」→ 弹出含 快速回答/深度思考/专家模式 的 menuitemradio 模式菜单 → 点「快速回答」即切回。
-      // 同时为排除 run C 末 RUN_FAILED，run D 全程收起残留弹层(点前 Escape、点后 Escape×2)，避免遮挡后续发送路径。
+      // —— run E 诊断（模型优先两步走，依据 Silver 架构说明 2026-09-02）——
+      // 元宝模式选择依赖模型：① Hy4 preview 仅专家模式(当前默认，故 run D 卡内只见专家模式)；
+      //   ② Hy3 支持 快速回答/深度思考/专家模式；③ DeepSeek 支持 快速回答/深度思考。
+      // 要钉「快速回答」必须先切模型到 Hy3/DeepSeek，模式 radio 才出现。故 run E 改两步走取证：
+      //   步1 点开模型详情卡 → dump 全子树(找模型切换器 + 当前 mode radio)；
+      //   步2 点模型切换器 → 选 Hy3 → 观察 快速回答 radio 是否出现。
+      // 全程 best-effort，收尾 Escape 防弹层干扰发送路径。
 
-      // 0) 收起 run C 可能残留的上传菜单/模型卡，避免遮挡后续发送路径
+      // 目标模型（Silver 决策 2026-09-02: 钉 Hy3 —— 三模式齐全 快速回答/深度思考/专家模式，最稳）
+      const TARGET_MODEL = 'Hy3';
+
+      // 0) 先 Escape 收尾保险（纯防御）
       await page.keyboard.press('Escape').catch(() => {});
       await page.waitForTimeout(300);
-      const residualBefore = await page
-        .evaluate(() => Array.from(document.querySelectorAll('[role="menu"],[role="listbox"]')).some((el) => { const r = (el as HTMLElement).getBoundingClientRect(); return r.width > 0 && r.height > 0; }))
-        .catch(() => false);
-      this.pinModelTrace(`runD.点击前残留弹层=${residualBefore}`);
 
-      // 1) 定位真正的模式开关：BUTTON[aria-label="切换模型"]
+      // dump 当前 z-[2500] 模型卡全子树（逐后代：tag/cls/文本/role/aria-haspopup/expanded/坐标/可点击）
+      const dumpCard = async (tag: string): Promise<{ found: boolean; descendants?: any[]; error?: string }> => {
+        const data = await page
+          .evaluate(() => {
+            const card = Array.from(document.querySelectorAll('*')).find((el) => {
+              const cls = typeof (el as HTMLElement).className === 'string' ? (el as HTMLElement).className : '';
+              if (!/z-\[2500\]/.test(cls)) return false;
+              return (el as HTMLElement).getBoundingClientRect().width > 0;
+            }) as HTMLElement | undefined;
+            if (!card) return { found: false as const };
+            const desc: Array<{ tag: string; cls: string; text: string; role: string; hp: string; expanded: string; rect: string; clickable: boolean }> = [];
+            for (const el of Array.from(card.querySelectorAll('*'))) {
+              const cls = typeof (el as HTMLElement).className === 'string' ? (el as HTMLElement).className : '';
+              const t = (el.textContent || '').trim().slice(0, 30);
+              const tagName = el.tagName;
+              const role = (el as HTMLElement).getAttribute('role') || '';
+              const hp = (el as HTMLElement).getAttribute('aria-haspopup') || '';
+              const expanded = (el as HTMLElement).getAttribute('aria-expanded') || '';
+              const rr = (el as HTMLElement).getBoundingClientRect();
+              const clickable =
+                tagName === 'BUTTON' ||
+                role === 'button' ||
+                role === 'menuitem' ||
+                role === 'menuitemradio' ||
+                role === 'option' ||
+                !!hp;
+              if (rr.width === 0 || rr.height === 0) continue;
+              desc.push({ tag: tagName, cls: cls.slice(0, 60), text: t, role, hp, expanded, rect: `${Math.round(rr.x)},${Math.round(rr.y)} ${Math.round(rr.width)}x${Math.round(rr.height)}`, clickable });
+            }
+            return { found: true as const, descendants: desc.slice(0, 70) };
+          })
+          .catch((e) => ({ found: false as const, error: String(e).split('\n')[0].slice(0, 160) }));
+        this.pinModelTrace(`${tag}=${JSON.stringify(data)}`);
+        return data;
+      };
+
       const switchBtn = page.locator('button[aria-label="切换模型"]').first();
       const switchCount = await switchBtn.count().catch(() => 0);
-      let switchRect: { x: number; y: number; w: number; h: number } | null = null;
+      this.pinModelTrace(`runE.切换模型按钮 count=${switchCount}`);
       if (switchCount > 0) {
-        const box = await switchBtn.boundingBox().catch(() => null);
-        if (box) switchRect = { x: Math.round(box.x), y: Math.round(box.y), w: Math.round(box.width), h: Math.round(box.height) };
-      }
-      this.pinModelTrace(`runD.模式开关 switchBtn count=${switchCount} rect=${JSON.stringify(switchRect)}`);
-
-      let switchClicked = false;
-      if (switchCount > 0) {
-        // 真实鼠标点中心，与 run C 取证口径(page.mouse.click)一致
-        if (switchRect) {
-          await page.mouse.click(switchRect.x + switchRect.w / 2, switchRect.y + switchRect.h / 2)
-            .catch((e) => this.pinModelTrace(`runD.点击切换模型失败: ${String(e).split('\n')[0].slice(0, 120)}`));
-        } else {
-          await switchBtn.click({ timeout: 5000 })
-            .catch((e) => this.pinModelTrace(`runD.点击切换模型失败: ${String(e).split('\n')[0].slice(0, 120)}`));
-        }
+        // 步1：点开模型详情卡
+        await switchBtn.click({ timeout: 5000 }).catch((e) => this.pinModelTrace(`runE.点击切换模型失败: ${String(e).split('\n')[0].slice(0, 120)}`));
         await page.waitForTimeout(800);
-        switchClicked = true;
-        this.pinModelTrace(`runD.已点击切换模型(坐标或locator)`);
-      } else {
-        this.pinModelTrace(`runD.未找到 button[aria-label="切换模型"]，模式开关定位失败`);
+        await dumpCard('runE.步1开卡后全子树');
+
+        // 步2：点卡内模型切换器(文本含 Hy4 preview 或 模型 且可点击) → 展开模型列表
+        const step2 = await page
+          .evaluate(() => {
+            const card = Array.from(document.querySelectorAll('*')).find((el) => {
+              const cls = typeof (el as HTMLElement).className === 'string' ? (el as HTMLElement).className : '';
+              return /z-\[2500\]/.test(cls) && (el as HTMLElement).getBoundingClientRect().width > 0;
+            }) as HTMLElement | undefined;
+            if (!card) return '未找到卡';
+            const cands = Array.from(card.querySelectorAll('button,[role="button"],[aria-haspopup],div')).filter((el) => {
+              const t = (el.textContent || '').trim();
+              const rr = (el as HTMLElement).getBoundingClientRect();
+              if (rr.width === 0 || rr.height === 0) return false;
+              const clickable = el.tagName === 'BUTTON' || (el as HTMLElement).getAttribute('role') === 'button' || !!(el as HTMLElement).getAttribute('aria-haspopup');
+              return clickable && (t.includes('Hy4 preview') || t.includes('模型'));
+            }) as HTMLElement[];
+            if (cands.length === 0) return '未找到模型切换器';
+            (cands[0] as HTMLElement).click();
+            return `已点模型切换器(text=${cands[0].textContent?.trim().slice(0, 20)})`;
+          })
+          .catch((e) => `点模型切换器异常: ${String(e).split('\n')[0].slice(0, 120)}`);
+        this.pinModelTrace(`runE.步2=${step2}`);
+        await page.waitForTimeout(800);
+        await dumpCard('runE.步2展开模型列表后全子树');
+
+        // 步3：best-effort 选 TARGET_MODEL(Hy3)，观察 快速回答 是否出现
+        this.pinModelTrace(`runE.步3目标模型=${TARGET_MODEL}(Silver决策:钉Hy3)`);
+        const step3 = await page
+          .evaluate((target: string) => {
+            const card = Array.from(document.querySelectorAll('*')).find((el) => {
+              const cls = typeof (el as HTMLElement).className === 'string' ? (el as HTMLElement).className : '';
+              return /z-\[2500\]/.test(cls) && (el as HTMLElement).getBoundingClientRect().width > 0;
+            }) as HTMLElement | undefined;
+            if (!card) return '未找到卡';
+            const opt = Array.from(card.querySelectorAll('*')).find((el) => (el.textContent || '').trim() === target || (el.textContent || '').includes(target));
+            if (!opt) return `未找到 ${target} 选项`;
+            (opt as HTMLElement).click();
+            return `已点 ${target}`;
+          }, TARGET_MODEL)
+          .catch((e) => `点 ${TARGET_MODEL} 异常: ${String(e).split('\n')[0].slice(0, 120)}`);
+        this.pinModelTrace(`runE.步3=${step3}`);
+        await page.waitForTimeout(800);
+        const afterHy3 = await dumpCard(`runE.步3选${TARGET_MODEL}后全子树`);
+        const quickVisible =
+          typeof afterHy3 === 'object' && afterHy3.found && Array.isArray(afterHy3.descendants) && afterHy3.descendants.some((d: any) => (d.text || '').includes('快速回答'));
+        this.pinModelTrace(`runE.选${TARGET_MODEL}后快速回答radio可见=${quickVisible}`);
       }
 
-      // 2) 判读：点开后是否出现模式菜单(含 快速回答/深度思考/专家模式 的 menuitemradio)
-      const modeMenu = await page
-        .evaluate((opts: string[]) => {
-          const panels: Array<{ cls: string; rect: string; leaves: string[] }> = [];
-          for (const el of Array.from(document.querySelectorAll('*'))) {
-            const cs = getComputedStyle(el);
-            const cls = typeof (el as HTMLElement).className === 'string' ? (el as HTMLElement).className : '';
-            const isPanel = /z-\[/.test(cls) || (/fixed|absolute/.test(cs.position) && Number(cs.zIndex) > 100);
-            if (!isPanel) continue;
-            const r = (el as HTMLElement).getBoundingClientRect();
-            if (r.width < 20 || r.height < 20) continue;
-            const leaves: string[] = [];
-            const walk = (n: Element, d: number) => { if (d > 8) return; for (const c of Array.from(n.children)) { const t = (c.textContent || '').trim(); if (c.children.length === 0 && t) leaves.push(t.slice(0, 50)); walk(c, d + 1); } };
-            walk(el, 0);
-            if (leaves.length === 0) continue;
-            panels.push({ cls: cls.slice(0, 80), rect: `${Math.round(r.x)},${Math.round(r.y)} ${Math.round(r.width)}x${Math.round(r.height)}`, leaves });
-          }
-          const radios: Array<{ text: string; ariaChecked: string | null; role: string | null }> = [];
-          for (const el of Array.from(document.querySelectorAll('[role="menuitemradio"],[role="radio"],[aria-checked]'))) {
-            const t = (el.textContent || '').trim();
-            if (!opts.some((o) => t.includes(o))) continue;
-            radios.push({ text: t.slice(0, 30), ariaChecked: (el as HTMLElement).getAttribute('aria-checked'), role: (el as HTMLElement).getAttribute('role') });
-          }
-          return { panels: panels.slice(0, 12), modeRadios: radios.slice(0, 12) };
-        }, MODEL_LABELS)
-        .catch(() => ({ panels: [] as Array<{ cls: string; rect: string; leaves: string[] }>, modeRadios: [] as Array<{ text: string; ariaChecked: string | null; role: string | null }> }));
-      this.pinModelTrace(`runD.点击后面板=${JSON.stringify(modeMenu.panels)}`);
-      this.pinModelTrace(`runD.模式radio候选=${JSON.stringify(modeMenu.modeRadios)}`);
-
-      const quickAnswerVisible =
-        modeMenu.modeRadios.some((r) => (r.text || '').includes('快速回答')) ||
-        modeMenu.panels.some((p) => p.leaves.some((l) => l.includes('快速回答')));
-      this.pinModelTrace(`runD.快速回答radio可见=${quickAnswerVisible}`);
-
-      // 3) 若模式菜单含「快速回答」，尝试点击切换，并校验成功(best-effort)
-      let switchResult = '未执行';
-      if (quickAnswerVisible) {
-        const target = page.locator('[role="menuitemradio"],[role="radio"]', { hasText: '快速回答' }).first();
-        await target.click({ timeout: 4000 })
-          .catch((e) => this.pinModelTrace(`runD.点击快速回答失败: ${String(e).split('\n')[0].slice(0, 160)}`));
-        await page.waitForTimeout(600);
-        const verified = await page
-          .waitForFunction(
-            (opt: string) => {
-              const checked = Array.from(document.querySelectorAll('[aria-checked="true"]')).some((el) => (el.textContent || '').includes(opt));
-              const sw = document.querySelector('button[aria-label="切换模型"]');
-              const chip = sw ? sw.closest('div') : null;
-              const chipText = chip ? (chip.textContent || '').includes(opt) : false;
-              return checked || chipText;
-            },
-            optionText,
-            { timeout: 4000 },
-          )
-          .then(() => true)
-          .catch(() => false);
-        switchResult = verified ? '成功' : '失败(未校验到切换)';
-        this.pinModelTrace(`runD.切换结果=${switchResult}`);
-      } else {
-        switchResult = '失败(模式菜单未出现快速回答)';
-        this.pinModelTrace(`runD.切换结果=${switchResult}`);
-      }
-
-      // 4) 收尾：收起所有残留弹层，避免像 run C 那样遮挡后续发送路径(疑致 RUN_FAILED)
+      // 收尾：收起所有残留弹层，避免遮挡后续发送路径
       await page.keyboard.press('Escape').catch(() => {});
       await page.waitForTimeout(300);
       await page.keyboard.press('Escape').catch(() => {});
       await page.waitForTimeout(300);
-      const residualAfter = await page
-        .evaluate(() => Array.from(document.querySelectorAll('[role="menu"],[role="listbox"]')).some((el) => { const r = (el as HTMLElement).getBoundingClientRect(); return r.width > 0 && r.height > 0; }))
-        .catch(() => false);
-      this.pinModelTrace(`runD.收尾后残留弹层=${residualAfter}`);
 
       if (!expanded) {
         this.dbg('modelPin: ⚠️ 下拉展开后未找到目标选项文本 → 触发器定位可能不对（见 model-pin.log）');

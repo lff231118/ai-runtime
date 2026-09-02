@@ -656,7 +656,7 @@ export abstract class BaseWebChatAdapter implements ProviderAdapter {
             this.pinModelTrace(`runF.步3=${targetModel} 命中并点击(${step3})`);
           } else {
             degraded = true;
-            this.pinModelTrace(`runF.步3未命中目标模型=${targetModel} → 前向兼容降级：保持当前模型，按默认发送(不抛错)`);
+            this.pinModelTrace(`runF.步3未命中目标模型=${targetModel} → 前向兼容降级：保持当前模型；模式钉选=${optionText} 待步4执行`);
           }
           await page.waitForTimeout(900);
           await dumpAllPanels(`runF.步3选模型后浮层扫描`);
@@ -741,9 +741,11 @@ export abstract class BaseWebChatAdapter implements ProviderAdapter {
         switched = false;
       }
       if (degraded) {
-        // 前向兼容兜底：目标模型/模式定位不到 → 不抛错、不报"失败"，按默认(不钉)发送。
-        this.dbg('modelPin: ⚠️ 前向兼容降级：目标模型/模式未能定位 → 按默认(不钉)发送，不抛错');
-        this.pinModelTrace('切换结果=降级(前向兼容) 按默认模型/模式发送');
+        // 前向兼容兜底：目标【模型】未定位 → 不切模型、保持当前模型；但【模式】钉选(optionText)仍按设计执行
+        // （这是防慢速模式继承的核心保护动作，degraded 不应阻止它）。不抛错、不报"失败"。
+        // switched 反映「模式是否实际钉选成功」，如实落盘，不吞掉——避免 trace 看似"什么都没做"造成误导。
+        this.dbg(`modelPin: ⚠️ 前向兼容降级：目标模型未定位 → 保持当前模型；模式钉选=${optionText} 实际生效=${switched}`);
+        this.pinModelTrace(`切换结果=降级(前向兼容) 模型未切换(保持当前)；模式钉选=${optionText} 生效=${switched}`);
       } else if (switched) {
         this.dbg(`modelPin: ✅ 切换成功，当前模型已为「${optionText}」`);
         this.pinModelTrace(`切换结果=成功 当前=${optionText}`);
@@ -774,8 +776,10 @@ export abstract class BaseWebChatAdapter implements ProviderAdapter {
     }
   }
 
-  /** 诊断落盘：模式钉选每一步证据写入 data/debug/model-pin.log（UTF-8），避免终端 GBK 截断吞掉 Playwright 原始报错 */
+  /** 诊断落盘：模式钉选每一步证据写入 data/debug/model-pin.log（UTF-8），避免终端 GBK 截断吞掉 Playwright 原始报错。
+   *  与 dbg 一致：仅在 AIRUNTIME_DEBUG==='1' 时落盘，避免 7 家 provider 每次 /run 都无条件写盘（跨 provider 副作用）。 */
   private pinModelTrace(msg: string): void {
+    if (process.env.AIRUNTIME_DEBUG !== '1') return;
     try {
       const dir = path.join(process.cwd(), 'data', 'debug');
       fs.mkdirSync(dir, { recursive: true });

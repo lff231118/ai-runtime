@@ -47,12 +47,13 @@ const CONFIG: ProviderConfig = {
   responseContainerSelector: '.hyc-content-md.hyc-content-md-done',
   loginUrl: 'https://yuanbao.tencent.com/',
   protocol: YUANBAO_PROTOCOL,
-  // 发送前钉回「快速回答」：元宝把深度思考/专家模式偏好持久化进 storageState，
-  // 一旦登录态保存时处于非默认模式，之后每次 /run 都继承 → 慢且易超 120s 硬上限拿不到结果。
-  // 用可见文本定位模式下拉（选项文案见 decisions-log §14 / USER_MANUAL §9.2），best-effort 切换，
-  // 找不到/已是对的模式则静默跳过，绝不抛错。SELECTOR 用文本无需猜测 CSS；
-  // 仍建议在本机 headed 跑一次 AIRUNTIME_DEBUG=1 确认下拉标签命中、切换生效。
-  modelPin: { optionText: '快速回答' },
+  // 模型/模式钉选（modelPin）已升级为「两级联动 + 前向兼容降级」通用方案（详见 BaseWebChatAdapter.pinModel）：
+  //   - 元宝偏好（深度思考/专家模式）会被持久化进 storageState，登录态保存时若处非默认模式，
+  //     之后每次 /run 都继承 → 慢且易超 120s 硬上限拿不到结果，故发送前钉回目标模式。
+  //   - 两级联动：先切模型（portal 浮层点 Hy3 / HY4 preview），再切模式 radio。
+  //   - 前向兼容兜底：目标模型/模式定位不到 → 保持当前、按默认发送，绝不抛错（不依赖硬编码命名）。
+  //   - 出厂默认【不钉】：本处不写 modelPin，打开即输入发送；由 GUI 元宝项下拉手动 opt-in（见任务 #161）。
+  //   仍建议本机 headed 跑一次 AIRUNTIME_DEBUG=1 确认标签命中、切换生效。
   // 网络层实测为 HTTP SSE（正文通道），decodeBodyBuffer 已统一还原 CP1252 乱码。
   // 真机双轨多样本（7 条：2 短 + 2 中 + 2 长 + 1 超长 1500 字）验证（yuanbao-primary-eval-report.md）：
   //   - `[](@replace=N)` 引用占位符经 postProcess.stripArtifactReferenceTokens 7/7 零残留；

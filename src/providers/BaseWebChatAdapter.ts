@@ -269,8 +269,15 @@ export abstract class BaseWebChatAdapter implements ProviderAdapter {
    * SPA 渲染可能晚于 openNewChat → 先 waitForFunction 等水合；识别不到则 dump 候选后静默跳过。
    */
   private async pinModel(page: Page): Promise<void> {
-    const optionText = this.config.modelPin?.optionText;
-    if (!optionText) return;
+    const mp = this.config.modelPin;
+    const optionText = mp?.optionText;
+    // 前向兼容默认形态：未配置 modelPin → 不开模型/模式，直接打开页面输入发送（最稳妥兜底）。
+    if (!optionText) {
+      this.pinModelTrace('modelPin 未配置 → 跳过(默认:打开即输入发送,不定义模型/模式)');
+      return;
+    }
+    // 前向兼容降级标记：目标模型/模式在页面上定位不到时置位 → 按默认(不钉)发送，不抛错、不追候选名。
+    let degraded = false;
     /** 模型下拉里的选项文案（点击安全：点触发器只是展开下拉） */
     const MODEL_LABELS = ['快速回答', '深度思考', '专家模式', optionText];
     /** 任务模式 pill —— 禁点名单：点中会主动开启慢速模式，绝不作为触发器 */
@@ -498,8 +505,12 @@ export abstract class BaseWebChatAdapter implements ProviderAdapter {
       //   (z-[...] 面板 + role=menu/listbox/group + aria-expanded=true)，定位 Hy3 再点，验证 快速回答 radio 是否出现。
       // 全程 best-effort，收尾 Escape 防弹层干扰发送路径。
 
-      // 目标模型（Silver 决策 2026-09-02: 钉 Hy3 —— 三模式齐全 快速回答/深度思考/专家模式，最稳）
-      const TARGET_MODEL = 'Hy3';
+      // 目标模型（可选）：未指定则不切模型，直接在当前模型下钉模式（避免强行定义模型，符合"默认不定义模型/模式"）。
+      // 前向兼容：若指定模型在页面上找不到 → 降级为「按默认发送」，不抛错、也不追其他候选名
+      //   （显式 fallback 列表仍依赖猜测未来命名，不如"打不开就发"稳妥）。
+      const targetModel = mp?.model;
+      const TARGET_MODEL = targetModel ?? 'Hy3';
+      this.pinModelTrace(`runF.目标模型=${targetModel ? targetModel : '(未指定→当前模型下钉模式)'}`);
 
       // 0) 先 Escape 收尾保险（纯防御）
       await page.keyboard.press('Escape').catch(() => {});
@@ -616,38 +627,80 @@ export abstract class BaseWebChatAdapter implements ProviderAdapter {
         };
         await dumpAllPanels('runF.步2b全文档浮层扫描');
 
-        // 步3：在任一面板/菜单里找 Hy3 选项并点击（覆盖 portal 浮层场景，不再局限于首个卡）
-        this.pinModelTrace(`runF.步3目标模型=${TARGET_MODEL}(Silver决策:钉Hy3)`);
-        const step3 = await page
-          .evaluate((target: string) => {
-            const hit = Array.from(document.querySelectorAll('*')).find((el) => {
+        // 步3：若指定了目标模型，则在模型列表浮层里点它；找不到 → 前向兼容降级(按默认发送)，不抛错、不追候选名。
+        if (targetModel) {
+          const step3 = await page
+            .evaluate((target: string) => {
+              const el = Array.from(document.querySelectorAll('*')).find((n) => {
+                const t = (n.textContent || '').trim();
+                const rr = (n as HTMLElement).getBoundingClientRect();
+                if (rr.width === 0 || rr.height === 0) return false;
+                const role = (n as HTMLElement).getAttribute('role');
+                const clickable =
+                  n.tagName === 'BUTTON' ||
+                  n.tagName === 'A' ||
+                  role === 'menuitem' ||
+                  role === 'option' ||
+                  role === 'menuitemradio' ||
+                  !!(n as HTMLElement).getAttribute('aria-haspopup');
+                return clickable && (t === target || t.includes(target));
+              }) as HTMLElement | null;
+              if (!el) return null;
+              const tag = (el as HTMLElement).tagName;
+              const role = (el as HTMLElement).getAttribute('role') || '';
+              (el as HTMLElement).click();
+              return `${tag}/${role}`;
+            }, targetModel)
+            .catch((e: unknown) => `异常:${String(e).split('\n')[0].slice(0, 120)}`);
+          if (typeof step3 === 'string' && !step3.startsWith('异常:')) {
+            this.pinModelTrace(`runF.步3=${targetModel} 命中并点击(${step3})`);
+          } else {
+            degraded = true;
+            this.pinModelTrace(`runF.步3未命中目标模型=${targetModel} → 前向兼容降级：保持当前模型，按默认发送(不抛错)`);
+          }
+          await page.waitForTimeout(900);
+          await dumpAllPanels(`runF.步3选模型后浮层扫描`);
+          // 校验：全文档范围看目标模式 radio 是否出现（覆盖 portal 浮层，不再局限于首个卡）
+          const modeVisible = await page
+            .evaluate((opt: string) => {
+              return Array.from(document.querySelectorAll('*')).some((el) => {
+                const t = (el.textContent || '').trim();
+                const rr = (el as HTMLElement).getBoundingClientRect();
+                const role = (el as HTMLElement).getAttribute('role');
+                const clickable =
+                  el.tagName === 'BUTTON' ||
+                  role === 'menuitemradio' ||
+                  role === 'radio' ||
+                  role === 'option' ||
+                  !!(el as HTMLElement).getAttribute('aria-haspopup');
+                return t.includes(opt) && rr.width > 0 && rr.height > 0 && clickable;
+              });
+            }, optionText)
+            .catch(() => false);
+          this.pinModelTrace(`runF.选模型后「${optionText}」radio可见=${modeVisible}`);
+        } else {
+          this.pinModelTrace('runF.未指定 model → 跳过模型切换，直接在当前模型下钉模式');
+        }
+
+        // 步4：真实点击「快速回答」模式 radio（role=menuitemradio，文本含 optionText，限 BUTTON/radio 排除窄描述 span）。
+        // 这是 run F 之前漏掉的真实切换动作；旧逻辑用 getByText(optionText,{exact:true}) 命中非交互子 span 导致 TimeoutError。
+        const clickMode = await page
+          .evaluate((opt: string) => {
+            const hit = Array.from(document.querySelectorAll('button,[role="menuitemradio"]')).find((el) => {
               const t = (el.textContent || '').trim();
               const rr = (el as HTMLElement).getBoundingClientRect();
               if (rr.width === 0 || rr.height === 0) return false;
-              const clickable = el.tagName === 'BUTTON' || el.tagName === 'A' || (el as HTMLElement).getAttribute('role') === 'menuitem' || (el as HTMLElement).getAttribute('role') === 'option' || (el as HTMLElement).getAttribute('role') === 'menuitemradio' || !!(el as HTMLElement).getAttribute('aria-haspopup');
-              return clickable && (t === target || t.includes(target));
-            }) as HTMLElement | undefined;
-            if (!hit) return `未找到 ${target} 选项`;
-            (hit as HTMLElement).click();
-            return `已点 ${target}(tag=${(hit as HTMLElement).tagName} role=${(hit as HTMLElement).getAttribute('role') || ''})`;
-          }, TARGET_MODEL)
-          .catch((e) => `点 ${TARGET_MODEL} 异常: ${String(e).split('\n')[0].slice(0, 120)}`);
-        this.pinModelTrace(`runF.步3=${step3}`);
-        await page.waitForTimeout(900);
-        await dumpAllPanels(`runF.步3选${TARGET_MODEL}后浮层扫描`);
-        // 校验：全文档范围看「快速回答」可点击节点是否出现（覆盖 portal 浮层，不再局限于首个卡）
-        const quickVisible = await page
-          .evaluate(() => {
-            return Array.from(document.querySelectorAll('*')).some((el) => {
-              const t = (el.textContent || '').trim();
-              const rr = (el as HTMLElement).getBoundingClientRect();
               const role = (el as HTMLElement).getAttribute('role');
-              const clickable = el.tagName === 'BUTTON' || role === 'menuitemradio' || role === 'radio' || role === 'option' || !!(el as HTMLElement).getAttribute('aria-haspopup');
-              return t.includes('快速回答') && rr.width > 0 && rr.height > 0 && clickable;
-            });
-          })
-          .catch(() => false);
-        this.pinModelTrace(`runF.选${TARGET_MODEL}后快速回答radio可见=${quickVisible}`);
+              const isRadio = role === 'menuitemradio' || el.tagName === 'BUTTON';
+              return isRadio && t.includes(opt);
+            }) as HTMLElement | undefined;
+            if (!hit) return '未找到';
+            (hit as HTMLElement).click();
+            return `${(hit as HTMLElement).tagName}/${(hit as HTMLElement).getAttribute('role') || ''}`;
+          }, optionText)
+          .catch((e) => `点${optionText}异常: ${String(e).split('\n')[0].slice(0, 120)}`);
+        this.pinModelTrace(`步4点${optionText}=${clickMode}`);
+        await page.waitForTimeout(500);
       }
 
       // 收尾：收起所有残留弹层，避免遮挡后续发送路径
@@ -660,11 +713,6 @@ export abstract class BaseWebChatAdapter implements ProviderAdapter {
         this.dbg('modelPin: ⚠️ 下拉展开后未找到目标选项文本 → 触发器定位可能不对（见 model-pin.log）');
       }
 
-      await page
-        .getByText(optionText, { exact: true })
-        .first()
-        .click({ timeout: 3000 })
-        .catch((e) => this.pinModelTrace(`点击目标选项失败: ${String(e).split('\n')[0].slice(0, 200)}`));
 
       // 成败校验：复用首轮同一套候选扫描（MODEL_LABELS 过滤 + 排除任务域 + 排除隐藏节点），
       // 直接看「模型域触发器现在的文本是否变成 optionText」——这才是真正回答切换是否成功的信号，
@@ -692,7 +740,11 @@ export abstract class BaseWebChatAdapter implements ProviderAdapter {
       } catch {
         switched = false;
       }
-      if (switched) {
+      if (degraded) {
+        // 前向兼容兜底：目标模型/模式定位不到 → 不抛错、不报"失败"，按默认(不钉)发送。
+        this.dbg('modelPin: ⚠️ 前向兼容降级：目标模型/模式未能定位 → 按默认(不钉)发送，不抛错');
+        this.pinModelTrace('切换结果=降级(前向兼容) 按默认模型/模式发送');
+      } else if (switched) {
         this.dbg(`modelPin: ✅ 切换成功，当前模型已为「${optionText}」`);
         this.pinModelTrace(`切换结果=成功 当前=${optionText}`);
       } else {

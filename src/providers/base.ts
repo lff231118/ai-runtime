@@ -55,7 +55,7 @@ export interface ProviderConfig {
    * - 找不到标签 / 点击失败 → 静默跳过（仅 dbg 日志），绝不抛错。
    * 选项文案以各站点真实 UI 为准（元宝：`快速回答` / `深度思考` / `专家模式`）。
    */
-  modelPin?: { optionText: string };
+  modelPin?: { model?: string; optionText: string };
 }
 
 /** 双轨提取结果（Step 2）：.text 为最终应返回的回复，其余字段供 Step 3 验证/调试 */

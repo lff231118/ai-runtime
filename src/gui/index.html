@@ -527,6 +527,11 @@
               </div>
               <div class="section-title sub">捕获模式（每 provider）</div>
               <div id="capture-mode-list" class="provider-list"></div>
+              <div class="section-title sub">模型/模式钉选（每 provider，下次对话生效）</div>
+              <div id="model-pin-list" class="provider-list"></div>
+              <div class="muted" style="font-size: 11px; margin-top: 4px">
+                说明：模式下拉必选；模型为可选高级项，输入须与页面真实模型名一致（不完全一致将按模糊匹配，未命中会静默保持当前模型、不报错）。「不钉」= 还原该 provider 出厂默认（元宝=不钉，千问=钉快速）。
+              </div>
               <div class="row" style="gap: 10px; margin-top: 8px">
                 <button id="save-settings-btn">保存设置</button>
                 <button id="restart-browser-btn" disabled>重启浏览器（应用代理）</button>

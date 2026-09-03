@@ -25,6 +25,14 @@ export class RuntimeCore {
   /** 注册 Provider 适配器 */
   register(adapter: ProviderAdapter): void {
     this.providers.register(adapter);
+    // #161 boot 回灌：把 settings.json 中持久化的 modelPin 写回 adapter.config，
+    // 关闭「重启即失效」缺口（captureMode 同源缺口见 §23，本次仅补 modelPin）。
+    const stored = this.settings.modelPinFor(adapter.config.name);
+    if (stored) {
+      const clean: { model?: string; optionText: string } = { optionText: stored.optionText };
+      if (typeof stored.model === 'string' && stored.model.length > 0) clean.model = stored.model;
+      adapter.config.modelPin = clean;
+    }
   }
 
   /** 启动底层 Chromium（执行用，默认 headless）。
@@ -397,6 +405,14 @@ export class RuntimeCore {
       captureMode[name] = { value: effective ?? 'shadow', source };
     }
 
+    const modelPin: Record<string, { value: { model?: string; optionText: string } | null; source: string }> = {};
+    for (const name of this.providers.list()) {
+      const adapter = this.providers.get(name);
+      const effective = adapter.config.modelPin ?? null; // settings 覆盖已写回此处（boot 回灌 / applySettings 热生效）
+      const source = this.settings.modelPinFor(name) ? 'settings.json' : 'config';
+      modelPin[name] = { value: effective, source };
+    }
+
     const dbgVal = this.settings.debug ?? process.env.AIRUNTIME_DEBUG === '1';
     const dbgSource =
       this.settings.debug !== undefined
@@ -417,6 +433,7 @@ export class RuntimeCore {
         requiresRestart: proxyPending,
       },
       captureMode,
+      modelPin,
       debug: { value: dbgVal, source: dbgSource },
       pendingRestart: { proxy: proxyPending },
     };
@@ -440,6 +457,26 @@ export class RuntimeCore {
           this.settings.setCaptureMode(name, mode);
         } catch {
           console.warn(`[airuntime] applySettings：未知 provider ${name}，跳过 captureMode`);
+        }
+      }
+    }
+
+    if (patch.modelPin && typeof patch.modelPin === 'object') {
+      for (const [name, pin] of Object.entries(patch.modelPin)) {
+        try {
+          const adapter = this.providers.get(name);
+          if (pin === null) {
+            adapter.config.modelPin = undefined; // 不钉：还原出厂默认
+            this.settings.setModelPin(name, null);
+          } else if (pin && typeof pin === 'object' && typeof pin.optionText === 'string') {
+            const clean: { model?: string; optionText: string } = { optionText: pin.optionText };
+            if (typeof pin.model === 'string' && pin.model.length > 0) clean.model = pin.model;
+            adapter.config.modelPin = clean; // 热生效：sendPrompt 每次读 config.modelPin
+            this.settings.setModelPin(name, clean);
+          }
+          // 非法形状（缺 optionText 等）：忽略，不写回、不持久化
+        } catch {
+          console.warn(`[airuntime] applySettings：未知 provider ${name}，跳过 modelPin`);
         }
       }
     }

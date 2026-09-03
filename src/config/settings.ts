@@ -31,6 +31,13 @@ export interface SettingsData {
    * 而本配置与 exe 同处 app/data/ 文件系统，完全绕开 env 继承链（见 decisions-log §11）。
    */
   hardCapMs?: number;
+  /**
+   * 模型/模式钉选（#161，见 docs/decisions-log §22/§23）。
+   * 每 provider 一条：{ model?, optionText } 表示钉选；null 表示清除（还原出厂默认不钉）。
+   * 仅持久化，不含运行时匹配逻辑；optionText 须逐字匹配各 provider DOM 真实标签
+   * （如千问「快速」≠ 元宝「快速回答」），model 为可选高级项（子串匹配，见 pinModel 实现）。
+   */
+  modelPin?: Record<string, { model?: string; optionText: string } | null>;
 }
 
 /** PUT /api/settings 的入参 patch（各项可选；传 null 表示清空） */
@@ -39,6 +46,8 @@ export interface SettingsPatch {
   proxyBypass?: string | null;
   captureMode?: Record<string, CaptureMode>;
   debug?: boolean;
+  /** #161：每 provider 模型/模式钉选；传 null 表示清除 */
+  modelPin?: Record<string, { model?: string; optionText: string } | null>;
 }
 
 export interface SettingsItem {
@@ -54,6 +63,11 @@ export interface SettingsResponse {
   captureMode: Record<string, { value: string; source: string }>;
   debug: SettingsItem;
   pendingRestart: { proxy: boolean };
+  /**
+   * #161：每 provider 当前生效的 modelPin（effective 取自 adapter.config.modelPin）+ source。
+   * value=null 表示当前未钉（出厂默认）。
+   */
+  modelPin: Record<string, { value: { model?: string; optionText: string } | null; source: string }>;
 }
 
 export class SettingsStore {
@@ -77,6 +91,10 @@ export class SettingsStore {
           debug: typeof parsed.debug === 'boolean' ? parsed.debug : undefined,
           proxyPending: parsed.proxyPending === true,
           hardCapMs: typeof parsed.hardCapMs === 'number' ? parsed.hardCapMs : undefined,
+          modelPin:
+            parsed.modelPin && typeof parsed.modelPin === 'object'
+              ? (parsed.modelPin as Record<string, { model?: string; optionText: string } | null>)
+              : undefined,
         };
       } else {
         this.data = {};
@@ -115,6 +133,9 @@ export class SettingsStore {
   captureModeFor(provider: string): CaptureMode | undefined {
     return this.data.captureMode?.[provider];
   }
+  modelPinFor(provider: string): { model?: string; optionText: string } | null | undefined {
+    return this.data.modelPin?.[provider];
+  }
 
   // ---- 写入（带持久化）----
   setProxy(proxy: string | undefined): void {
@@ -132,6 +153,17 @@ export class SettingsStore {
   setCaptureMode(provider: string, mode: CaptureMode): void {
     if (!this.data.captureMode) this.data.captureMode = {};
     this.data.captureMode[provider] = mode;
+    this.persist();
+  }
+  setModelPin(provider: string, pin: { model?: string; optionText: string } | null): void {
+    if (!this.data.modelPin) this.data.modelPin = {};
+    if (pin === null) {
+      delete this.data.modelPin[provider];
+    } else {
+      const clean: { model?: string; optionText: string } = { optionText: pin.optionText };
+      if (typeof pin.model === 'string' && pin.model.length > 0) clean.model = pin.model;
+      this.data.modelPin[provider] = clean;
+    }
     this.persist();
   }
   markProxyPending(): void {

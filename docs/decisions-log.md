@@ -411,3 +411,24 @@
 - **`dbg` 提取「0 modelPin lines」说明（不抵消结论）**：该步骤读 `TEMP/airuntime-probe.<sc>.log`（Playwright 代理临时日志），与承载 pinModelTrace 的 `model-pin.log` 为两条独立管线；其 0 命中不影响 §22 结论——权威证据 `model-pin.baseline.log` 已含守卫 trace。
 - **§22 原假设 CONFIRMED**：`reprobe-modelpin.cjs` off-by-one 与千问版同源同构，确为元宝 baseline 0 字节真因，非「pinModel 根本没被调用」。
 - **诚实留痕 / 处置**：本条目不改写 §20/§21 历史正文（保持原貌）。§22.1 原「§20 当年把 baseline 0 字节解读为未调用」归因措辞欠准确——§20 正文并未直述该解读，误读实际载于 closeout report §5.3 注；已在 §20 加交叉订正锚点（§20 末尾「订正注 2026-09-03」）。报告 §5.3 同源措辞留作后续小 commit 订正（可随 #161 一并处理）。
+
+---
+
+### §23 captureMode 同源「boot 期无回灌」缺口（2026-09-03 #161 规划顺带发现，留作独立任务）
+
+- **发现背景**：规划 #161（千问+元宝统一 GUI 模型/模式钉选）时确认 `applySettings` 仅由 HTTP PUT 触发（`RuntimeHttpServer.ts:143`），全树 grep 无 boot 期回灌点。#161 已决定**顺带补 modelPin 的 boot 回灌**（Core 初始化、providers 加载后遍历 `settings.modelPin` 回写 `adapter.config.modelPin`）。
+- **同源缺口（captureMode）**：`captureMode` 走完全相同的 `applySettings` / `adapter.config.captureMode` 范式，**同样无 boot 期回灌**——settings.json 里设的 captureMode 重启后会失效、回落代码默认 `CONFIG.captureMode`。与 modelPin 是同源设计缺口。
+- **处置（独立任务，不挂 #161）**：本次 #161 **只补 modelPin 的 boot 回灌，不顺手修 captureMode**——避免 scope 蔓延，也明确记此缺口防遗忘。captureMode 的 boot 回灌留作后续独立任务（届时可与 modelPin 回灌共用一处初始化逻辑一并补）。
+- **诚实留痕**：本条目仅作 gap 记录，不改写任何既有结论。
+
+---
+
+### §24 #161「不钉」语义按 provider 出厂默认区分（2026-09-03 审查发现，措辞级修复）
+
+- **发现问题（Claude 审查指出，已核实）**：`qianwen.ts:58` 出厂默认 `modelPin: { optionText: '快速' }`（安全钉选，防继承 storageState 慢速模式）；`yuanbao.ts` 出厂**无** modelPin（=不钉）。`applySettings` 的「不钉」分支 `adapter.config.modelPin = undefined` + `setModelPin(null)` 删 key，仅对出厂=不钉的 provider（元宝）等价于「还原出厂默认」；对千问则**当次关掉安全钉选、重启又被 CONFIG 复活快速**，且原 UI 文案「不钉(出厂默认)」对千问是错的。
+- **产品决策（Silver 拍板，选方案 2=仅改措辞）**：保留「删 key → 回落 CONFIG」语义（不碰 boot 回灌），仅把「不钉」哨兵项文案按 provider 出厂默认区分：
+  - 元宝（出厂=不钉）→ `不钉(出厂默认)`；
+  - 千问（出厂=钉快速）→ `不钉(回落出厂默认·快速)`。
+  - index.html 说明同步改为「「不钉」= 还原该 provider 出厂默认（元宝=不钉，千问=钉快速）」。
+- **已知遗留（接受，非 bug）**：千问选「不钉」当次 `modelPin=undefined`（钉选关）、重启回落 CONFIG 快速（钉选开）。这是「删 key=回落出厂」语义的固有表现，因产品认定「千问默认钉快速」是正确设计、用户不应能 GUI 持久关闭该安全钉选，故不修。文案已如实告知「回落出厂默认·快速」。
+- **诚实留痕**：本条目不改写 §22/§23；属 #161 设计语义澄清。

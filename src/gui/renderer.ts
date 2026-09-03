@@ -50,6 +50,7 @@ const setProxySource = document.getElementById('set-proxy-source') as HTMLSpanEl
 const setBypassSource = document.getElementById('set-bypass-source') as HTMLSpanElement;
 const setDebugSource = document.getElementById('set-debug-source') as HTMLSpanElement;
 const captureModeList = document.getElementById('capture-mode-list') as HTMLDivElement;
+const modelPinList = document.getElementById('model-pin-list') as HTMLDivElement;
 const saveSettingsBtn = document.getElementById('save-settings-btn') as HTMLButtonElement;
 const restartBrowserBtn = document.getElementById('restart-browser-btn') as HTMLButtonElement;
 
@@ -449,6 +450,27 @@ const CAP_MODE_LABELS: Record<string, string> = {
   primary: '主(网络权威)',
 };
 
+// #161：仅对「支持 modelPin 的 provider」渲染行（本版=千问+元宝）。
+// 模式下拉选项须逐字匹配各 provider DOM 真实标签（千问「快速」≠ 元宝「快速回答」）。
+const PROVIDER_MODE_OPTIONS: Record<string, string[]> = {
+  qianwen: ['快速', '深度思考', '专家模式'],
+  yuanbao: ['快速回答', '深度思考', '专家模式'],
+};
+// 已知模型建议（仅作 <datalist> 提示，易过时；非枚举约束，运行时仍子串匹配）。
+// 元宝模型名待核实 → 留空，任何非空前模型输入都会触发精确比对提示（见 checkModelPinWarn）。
+const PROVIDER_MODEL_DATALIST: Record<string, string[]> = {
+  qianwen: ['Qwen3.6-Flash', 'Qwen3.8-Max', 'Qwen3.5-Max', 'Qwen-Plus', 'Qwen-Turbo'],
+  yuanbao: [],
+};
+const MODE_PIN_NONE = '__none__'; // 不钉哨兵值
+// 「不钉」哨兵项的显示文案：各 provider 出厂默认不同，须逐字说明「回落到什么」
+// （元宝出厂=不钉；千问出厂=钉快速——选「不钉」是回落出厂快速，非真的无钉选）。
+// 语义保留「删 key → 回落 CONFIG」（见 #161 设计），仅文案对齐真实行为，不碰 boot 回灌逻辑。
+const MODE_PIN_NONE_LABEL: Record<string, string> = {
+  qianwen: '不钉(回落出厂默认·快速)',
+  yuanbao: '不钉(出厂默认)',
+};
+
 /** 渲染各 provider 的 captureMode 下拉（含 source 徽标 + 生效方式标注） */
 function renderCaptureModeRows(
   captureMode: Record<string, { value: string; source: string }>,
@@ -485,6 +507,89 @@ function renderCaptureModeRows(
   }
 }
 
+/** #161：渲染各 provider 的模型/模式钉选行（模式下拉 + 可选模型输入框 + 不钉项 + 精确比对提示） */
+function renderModelPinRows(
+  modelPin: Record<string, { value: { model?: string; optionText: string } | null; source: string }>,
+): void {
+  modelPinList.replaceChildren();
+  for (const [name, opts] of Object.entries(PROVIDER_MODE_OPTIONS)) {
+    const current = modelPin[name]?.value ?? null;
+    const row = document.createElement('div');
+    row.className = 'row';
+    const label = document.createElement('span');
+    label.textContent = name;
+    label.style.width = '72px';
+    label.style.flex = '0 0 auto';
+
+    // 模式下拉（含「不钉」哨兵）
+    const modeSel = document.createElement('select');
+    modeSel.className = 'set-input';
+    modeSel.style.flex = '0 0 auto';
+    modeSel.style.width = '130px';
+    modeSel.dataset.provider = name;
+    modeSel.dataset.kind = 'mode';
+    const noneOpt = document.createElement('option');
+    noneOpt.value = MODE_PIN_NONE;
+    noneOpt.textContent = MODE_PIN_NONE_LABEL[name] ?? '不钉(出厂默认)';
+    modeSel.appendChild(noneOpt);
+    for (const mode of opts) {
+      const opt = document.createElement('option');
+      opt.value = mode;
+      opt.textContent = mode;
+      if (current && current.optionText === mode) opt.selected = true;
+      modeSel.appendChild(opt);
+    }
+    if (!current) modeSel.value = MODE_PIN_NONE;
+
+    // 模型自由文本框 + datalist 建议
+    const modelInput = document.createElement('input');
+    modelInput.type = 'text';
+    modelInput.className = 'set-input';
+    modelInput.placeholder = '模型(可选)';
+    modelInput.style.flex = '0 0 auto';
+    modelInput.style.width = '150px';
+    modelInput.dataset.provider = name;
+    modelInput.dataset.kind = 'model';
+    modelInput.value = current?.model ?? '';
+    const listId = `model-datalist-${name}`;
+    const dl = document.createElement('datalist');
+    dl.id = listId;
+    for (const m of PROVIDER_MODEL_DATALIST[name] ?? []) {
+      const o = document.createElement('option');
+      o.value = m;
+      dl.appendChild(o);
+    }
+    modelInput.setAttribute('list', listId);
+
+    // 精确比对提示（手打或选 datalist 中已知项=等价，不报；非空且非已知项=报）
+    const warn = document.createElement('span');
+    warn.className = 'muted';
+    warn.style.color = '#ffc107';
+    warn.style.fontSize = '11px';
+    warn.style.flex = '1 1 auto';
+    modelInput.addEventListener('input', () => checkModelPinWarn(name, modelInput, warn));
+
+    const src = document.createElement('span');
+    src.className = 'muted';
+    src.textContent = `来源:${modelPin[name]?.source ?? 'config'} · 下次对话生效`;
+
+    row.append(label, modeSel, modelInput, dl, warn, src);
+    modelPinList.append(row);
+    checkModelPinWarn(name, modelInput, warn); // 初始（如回填了陌生文本）
+  }
+}
+
+/** #161：模型输入精确比对提示（非阻塞，仅告知，不阻止保存） */
+function checkModelPinWarn(name: string, input: HTMLInputElement, warn: HTMLSpanElement): void {
+  const v = input.value.trim();
+  const known = PROVIDER_MODEL_DATALIST[name] ?? [];
+  if (v === '' || known.includes(v)) {
+    warn.textContent = '';
+  } else {
+    warn.textContent = `模型名「${v}」与已知模型不完全一致，将按模糊匹配；未命中会静默保持当前模型、不报错`;
+  }
+}
+
 /** 拉取当前设置并填充表单 */
 async function loadSettings(): Promise<void> {
   if (currentPort == null) return;
@@ -494,6 +599,7 @@ async function loadSettings(): Promise<void> {
       proxy: { value: string | null; source?: string; requiresRestart?: boolean };
       proxyBypass: { value: string | null; source?: string };
       captureMode: Record<string, { value: string; source: string }>;
+      modelPin: Record<string, { value: { model?: string; optionText: string } | null; source: string }>;
       debug: { value: boolean; source?: string };
       pendingRestart: { proxy: boolean };
     };
@@ -504,6 +610,7 @@ async function loadSettings(): Promise<void> {
     setBypassSource.textContent = s.proxyBypass.source ? `来源:${s.proxyBypass.source}` : '';
     setDebugSource.textContent = s.debug.source ? `来源:${s.debug.source}` : '';
     renderCaptureModeRows(s.captureMode);
+    renderModelPinRows(s.modelPin);
     // 代理 pending 重启时，启用重启按钮并提示
     restartBrowserBtn.disabled = !s.pendingRestart.proxy;
     if (s.pendingRestart.proxy) {
@@ -528,6 +635,23 @@ async function saveSettings(): Promise<void> {
     captureMode[name] = sel.value;
   });
 
+  // #161：构建 modelPin patch（不钉→null；否则 {optionText, model?}）
+  const modelPin: Record<string, { model?: string; optionText: string } | null> = {};
+  modelPinList.querySelectorAll('select[data-kind="mode"]').forEach((el) => {
+    const sel = el as HTMLSelectElement;
+    const name = sel.dataset.provider!;
+    const modeVal = sel.value;
+    if (modeVal === MODE_PIN_NONE) {
+      modelPin[name] = null;
+      return;
+    }
+    const modelEl = modelPinList.querySelector<HTMLInputElement>(
+      `input[data-kind="model"][data-provider="${name}"]`,
+    );
+    const modelVal = modelEl?.value.trim() ?? '';
+    modelPin[name] = modelVal ? { optionText: modeVal, model: modelVal } : { optionText: modeVal };
+  });
+
   // gemini 翻 primary：二次确认（警告非阻止，R3 定位）
   if (captureMode['gemini'] === 'primary') {
     if (!window.confirm('gemini 翻为 primary 捕获模式可能触发 Google 风控 429（见 decisions-log §1）。确定要继续吗？')) {
@@ -540,6 +664,7 @@ async function saveSettings(): Promise<void> {
     proxy: setProxyInput.value.trim() || null,
     proxyBypass: setProxyBypassInput.value.trim() || null,
     captureMode,
+    modelPin,
     debug: setDebugInput.checked,
   };
   logOp(`→ PUT /api/settings ${JSON.stringify(patch)}`);

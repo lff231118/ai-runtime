@@ -17,7 +17,7 @@ const pinLog = path.join(ROOT, 'data', 'debug', 'model-pin.log');
 // so optionText MUST differ from the live session's current model to reach the degraded branch (L743).
 // Sequence matters: each scenario leaves the session on the pinned mode, so pick distinct modes and run in order.
 const SCEN = {
-  baseline: null,                                            // no modelPin -> factory baseline (no pinModel call)
+  baseline: null,                                            // factory baseline: no modelPin injected -> pinModel IS still called, base-class guard early-returns on empty optionText (writes "未配置→跳过")
   a5: "  modelPin: { model: '不存在X', optionText: '深度思考' },\n", // degraded: session now 专家模式 -> 深度思考 differs -> hits L743
   a1: "  modelPin: { optionText: '快速回答' },\n",           // success mode pin (after a5 leaves 深度思考)
   a2: "  modelPin: { optionText: '深度思考' },\n",           // success mode pin (after a1 leaves 快速回答)
@@ -61,7 +61,12 @@ if (cmd === 'inject') {
   fs.writeFileSync(out, hit.join('\n'), 'utf8');
   console.log('[reprobe] extracted ' + hit.length + ' modelPin lines -> ' + out);
 } else if (cmd === 'save') {
-  const before = parseInt((fs.readFileSync(beforeFile, 'utf8').trim() || '0'), 10);
+  // ⚠️ off-by-one 修复（与 reprobe-qianwen-modelpin.cjs 同源，2026-09-03 千问收口发现并修复）：
+  //   lineCount 用 split('\n').length 会把文件【末尾换行】算成 1 个额外的空串元素 →
+  //   inject 写入 beforeFile 的计数膨胀 1 → save 用 slice(before) 从「实际末行之后 1 行」切，
+  //   吃掉本轮第一条 trace。不修复时 baseline（pinModel 守卫仅写 1 行「未配置→跳过」）会被切光 → 0 字节，
+  //   被误读成"pinModel 未被调用"（实为调用后立即 return）。正确起点 = 旧真实行数 = length - 1。
+  const before = Math.max(0, parseInt((fs.readFileSync(beforeFile, 'utf8').trim() || '0'), 10) - 1);
   const all = fs.readFileSync(pinLog, 'utf8').split('\n');
   const fresh = all.slice(before);
   const out = path.join(ROOT, 'data', 'debug', 'model-pin.' + sc + '.log');

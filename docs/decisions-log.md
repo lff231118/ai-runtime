@@ -364,6 +364,7 @@
 - **不计入本次核验通过依据的项（如实留痕）**：work buddy 本机凭证对该私有仓返回 404（`list_commits`/`get_commit` 404、`get_file_contents` "could not resolve ref master"），其改用的本地 `git ls-remote` / `git fetch`+`FETCH_HEAD` blob 互证——因两者同源于本机 git 客户端，**不构成独立证据源**，仅作本机侧交叉参考，不计入"独立核验通过"的依据。
 - **提交范围回顾**：`src/providers/BaseWebChatAdapter.ts`（L659 步3 trace 文案修正、L743 降级分支如实暴露 `switched`、L776 `pinModelTrace` 加 `AIRUNTIME_DEBUG!=='1'` 早返回）+ `docs/yuanbao-modelpin-closeout-report.md` + 四轮复跑脚本 `reprobe-yuanbao.bat`/`reprobe-modelpin.cjs` + 诊断遗留归档 `probe-yuanbao-modelpin.bat`/`.ps1`。`yuanbao.ts` 保持出厂默认不钉。
 - **后续**：GUI 元宝模式下拉 #161 仍独立任务，本次未建。
+- **（订正注 2026-09-03，见 §22.2）**：元宝 baseline「0 字节」曾在本收口脉络被当作「pinModel 未被调用」旁证（实际载于 `docs/yuanbao-modelpin-closeout-report.md` §5.3 注，非本条目正文）。经 §22 实机重跑证实该 0 字节系探针 off-by-one 切片假象——pinModel 实际被调用、基类守卫 `if(!optionText)` early-return 写 1 行「未配置→跳过」后被切片吃光。原「0 字节=未调用」解读撤销，元宝 baseline 行为判定为「调用后守卫跳过」（预期、正确）。本条目仅作交叉订正锚点。
 
 ---
 
@@ -390,3 +391,23 @@
 - **对既有解读的影响**：本收口脉络中对"元宝 baseline 0 字节"的解读（报告 §5.3 注、§21 后续③均援引其为"独立任务"）其旁证可信度**因此存疑**，须重新审视——不能排除"实际上 pinModel 调用了、只是切片把日志吃光"的可能。
 - **处置（独立任务，不挂本次收口）**：本发现作为**线索**移交"元宝 baseline 解读订正"独立任务（§21 后续③），后续处理该任务时**必须一并复核 `reprobe-modelpin.cjs` 的 `save`/切片逻辑**，确认元宝 baseline 0 字节的真实成因后再下定论，勿直接采信"pinModel 未调用"的旧解读。
 - **诚实留痕**：本条目不改写 §20/§21 任何结论（保持历史原貌），仅追加线索供独立任务消费；若独立任务复核后证明确属同源 bug，由该任务以新 commit 修订相关措辞。
+
+### 22.1 代码比对 + 修复（2026-09-03 收口后，已做；**最终结论待真机重跑实证**）
+
+- **代码逐行比对（已做，结论=同源同构）**：`reprobe-modelpin.cjs`（元宝）与 `reprobe-qianwen-modelpin.cjs`（千问）的 `save` 切片逻辑**除一处外完全相同**：
+  - 两者 `lineCount` 定义相同：`fs.readFileSync(f,'utf8').split('\n').length`（末尾换行多算 1 行）；
+  - 两者 `inject` 都把膨胀后的计数写入 `beforeFile`；
+  - 两者 `save` 都用 `all.slice(before)` 切片；
+  - **唯一差异**：千问版 `save` 的 `before` 已加 `- 1`（`Math.max(0, ... - 1)`，`1b7ae5f` 引入的修复），元宝版 `save` 的 `before` **仍是裸 `parseInt(...)`、无 `- 1`**。→ 元宝版就是千问版的「修复前」形态，off-by-one bug 在元宝探针中**客观存在**。
+- **元宝 baseline 真实行为（读代码确认，非推测）**：`yuanbao.ts` 的 `CONFIG` **无 `modelPin`**（L58 注释「出厂默认不钉：本处不写 modelPin」），且 yuanbao **未 override `pinModel`**（grep 仅命中注释）→ 继承 `BaseWebChatAdapter.pinModel`。故 baseline 跑 `/run` 时：基类守卫 `if (!optionText)` **会触发、写 1 行「modelPin 未配置 → 跳过」后立即 return**。→ §20 当年把「元宝 baseline 0 字节」解读为「pinModel 根本没被调用」**与代码事实不符**：pinModel 实际被调用、守卫 early-return，唯一的 1 行 trace 被 off-by-one 切光 → 0 字节。这与 §22 原假设的「切片假象」方向一致。
+- **已落修复（未提交，待重跑证据 + review）**：`reprobe-modelpin.cjs` 的 `save` 已加 `- 1` 并对齐千问版同源注释，`node --check` 通过，diff 仅 `before` 一行 + 注释、零其他改动。修复后脚本已在工作树，供 Silver 本机重跑使用。
+### 22.2 实证结果（2026-09-03 本机 headed 重跑，CONFIRMED）
+
+- **重跑证据**：Silver 2026-09-03 14:17 本机 headed 执行 `reprobe-yuanbao.bat baseline`（修复后脚本），`data/debug/model-pin.baseline.log` 真实内容（UTF-8 正常，终端乱码系 GBK→UTF-8 误显）：
+  `[2026-09-03T06:16:58.306Z] modelPin 未配置 → 跳过(默认:打开即输入发送,不定义模型/模式)`
+  与 `BaseWebChatAdapter.ts:276` 守卫 trace **逐字一致**。
+- **结论**：baseline `/run` 时 `pinModel` 确被调用，基类守卫 `if (!optionText)` 触发、写 1 行「未配置→跳过」后 return。旧「元宝 baseline 0 字节 → pinModel 未被调用」解读（载于 closeout report §5.3 注、§21 后续③援引）**系误读**；真实为「调用后守卫跳过」（预期、正确）。
+- **修复验证**：重跑日志 `## saved 2 new lines -> model-pin.baseline.log` 中「2」= 1 行真实 trace + 1 行 `split('\n')` 末尾空串 artifacts，证明 `- 1` 修复使 `slice(before)` 从正确起点切、保留该 trace；反之无修复时 `before` 多 1 → `slice(1)` 吃掉唯一 trace → 0 字节（即当年假象成因）。
+- **`dbg` 提取「0 modelPin lines」说明（不抵消结论）**：该步骤读 `TEMP/airuntime-probe.<sc>.log`（Playwright 代理临时日志），与承载 pinModelTrace 的 `model-pin.log` 为两条独立管线；其 0 命中不影响 §22 结论——权威证据 `model-pin.baseline.log` 已含守卫 trace。
+- **§22 原假设 CONFIRMED**：`reprobe-modelpin.cjs` off-by-one 与千问版同源同构，确为元宝 baseline 0 字节真因，非「pinModel 根本没被调用」。
+- **诚实留痕 / 处置**：本条目不改写 §20/§21 历史正文（保持原貌）。§22.1 原「§20 当年把 baseline 0 字节解读为未调用」归因措辞欠准确——§20 正文并未直述该解读，误读实际载于 closeout report §5.3 注；已在 §20 加交叉订正锚点（§20 末尾「订正注 2026-09-03」）。报告 §5.3 同源措辞留作后续小 commit 订正（可随 #161 一并处理）。

@@ -268,7 +268,7 @@ export abstract class BaseWebChatAdapter implements ProviderAdapter {
    * 故 TASK_MODE_LABELS 列为**禁点名单**，且无论如何都不做「盲点第一个候选」这种动作。
    * SPA 渲染可能晚于 openNewChat → 先 waitForFunction 等水合；识别不到则 dump 候选后静默跳过。
    */
-  private async pinModel(page: Page): Promise<void> {
+  protected async pinModel(page: Page): Promise<void> {
     const mp = this.config.modelPin;
     const optionText = mp?.optionText;
     // 前向兼容默认形态：未配置 modelPin → 不开模型/模式，直接打开页面输入发送（最稳妥兜底）。
@@ -778,7 +778,7 @@ export abstract class BaseWebChatAdapter implements ProviderAdapter {
 
   /** 诊断落盘：模式钉选每一步证据写入 data/debug/model-pin.log（UTF-8），避免终端 GBK 截断吞掉 Playwright 原始报错。
    *  与 dbg 一致：仅在 AIRUNTIME_DEBUG==='1' 时落盘，避免 7 家 provider 每次 /run 都无条件写盘（跨 provider 副作用）。 */
-  private pinModelTrace(msg: string): void {
+  protected pinModelTrace(msg: string): void {
     if (process.env.AIRUNTIME_DEBUG !== '1') return;
     try {
       const dir = path.join(process.cwd(), 'data', 'debug');

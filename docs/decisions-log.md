@@ -371,11 +371,11 @@
 
 - **决策来源**：Silver 2026-09-02 拍板「给国内版千问也做成元宝这个样子」——千问 provider 发送前钉模式（避免继承非默认慢速模式「思考研究」）+ 前向兼容降级。依据《千问模型及模式切换结构报告》（2026-09-02 探针实跑）。
 - **结构根本差异（决定不能照搬元宝基类）**：千问**模型/模式是两套独立控件、无 portal 浮层**，均为内联 Radix 菜单——模型=`DIV[aria-expanded]:has-text("Qwen")`→`role=dialog`→`div.group.bg-capsule`；模式=底部胶囊 `BUTTON:has-text("快速")`→`role=menu`→`div[role=menuitemcheckbox][data-state]`（Radix **Checkbox**，非元宝 menuitemradio）。元宝是「模型→portal→模式 radio 两级联动」。→ 千问必须**专属 override**。
-- **代码改动（工作树已改，TSC_EXIT=0，未提交）**：
+- **代码改动（已提交 9297ae6，TSC_EXIT=0）**：
   - `src/providers/BaseWebChatAdapter.ts`：2 处 `private→protected`（pinModel / pinModelTrace；`scanKeywordNodes` 经全量 grep 核验千问未引用、保持 `private` 未放宽），**零逻辑变更**，使其余 6 家 provider 继承行为不变、仅放开千问 override 能力。
   - `src/providers/qianwen.ts`：新增 `pinModel` override（v6：模型效果驱动候选链 + 后置校验 M，去 `aria-expanded` 依赖；模式后置校验 A/B/C）+ `import type { Page }`；`CONFIG.modelPin = { optionText: '快速' }`（出厂默认钉快速，模型不钉，探针脚本注入 + 收尾必还原）。
 - **功能正确性 = 铁证已坐实（独立于代码版本）**：Silver 目测四轮「已完成思考」行为矩阵——思考研究场景（磁铁/指南针/呼气白雾）均出现「已完成思考」（快速模式专属行为产物），baseline（无 modelPin）不出现 → **千问 modelPin override 功能本身正确、一直生效**。该证据不依赖 v1–v4 任何一版的代码上报，是功能层结论。
 - **v1–v6 暴露的「30s 空等 / 假阳性 / 假阴性 / 模型静默降级误读持久化」全部是代码层判定错误，非功能缺陷**（详见 `docs/qianwen-modelpin-closeout-report.md` §2 + `2026-09-03.md`）。六版迭代提炼出跨任务方法论教训：① 空 catch 是证据杀手；②「动作已执行」≠「效果已达成」（切换类必须后置校验）；③ 单路径校验失效即全盘无法定论；④ 选择器不得硬编码「会随状态变化的值」（如当前模式名，v3 因此把成功读成失败）；⑤ 选择器不得依赖「会缺失的状态属性」（如 `aria-expanded` 折叠态，v6 因此静默降级 + 误读持久化报成功）。
 - **v5/v6（当前实现，tsc=0）**：模式触发器 v5 改**效果驱动候选链**（候选→可见性检查→点它→以「是否真展开出 menuitemcheckbox」为采用标准），根治 v4「盲取第一个命中隐藏按钮」；模型触发器 v6 同样改效果驱动候选链（去 `aria-expanded` 依赖），根治 m1 二次跑暴露的「折叠态缺失→静默降级 + 误读持久化报成功」假象。后置校验 A/B/C（模式）/ M（模型）全部失败落盘。v5/v6 只修正**上报准确性**（让 `switched` 判定真心反映模式/模型是否真变）。
 - **收口缺口（已全部关闭，2026-09-03）**：① 模型切换成功路径 → 用 m1（`model:'Qwen3.6-Flash'`）真机闭环，**后置校验 M 读回 Qwen3.6-Flash=期望（此读回成功为自包含硬事实）**；「真实切换（非误读持久化）」依据 `model-pin.log` L205（曾点击设为 Qwen3.8-Max）/ L219（m1 前 17 分钟独立读回当前=Qwen3.8-Max 且无介入切换操作）跨文件推断，强度**低于**模式 A/B/C 三项自包含校验——报告 §缺口①与 §21 均已据实区分，未与 M 读回成功混同为同等强度；② v5/v6 确认运行 → a2（模式，A/B/C 全过）+ m1（模型，M 通过）+ baseline（默认快速生效）三轮均 Silver 本机 headed 跑通，429 已于 2026-09-03 14:22:41 UTC+8 解除。
-- **后续（收口后）**：① 本任务与探针脚本、`docs/qianwen-modelpin-closeout-report.md` 一并 commit（**待 Silver 签字**，review-first 不擅自提交），push 前需 Silver 自有 GitHub MCP 独立核验（类比 §20）；② GUI 千问 + 元宝统一下拉框（类比 #161）已与用户约定「千问收口即启动」，独立任务；③ 元宝 baseline 解读订正**不挂在本条目下**，作为独立任务由 Silver 另决（amend / 新 commit）。
+- **后续（收口后）**：① 本任务与探针脚本、`docs/qianwen-modelpin-closeout-report.md` 已于 2026-09-03 随 commit 9297ae6 提交，经 Claude 逐字核验 `git show` 后由 Silver 签字推送；推送后由 Silver 自有 GitHub MCP 独立核验（类比 §20）；② GUI 千问 + 元宝统一下拉框（类比 #161）已与用户约定「千问收口即启动」，独立任务；③ 元宝 baseline 解读订正**不挂在本条目下**，作为独立任务由 Silver 另决（amend / 新 commit）。

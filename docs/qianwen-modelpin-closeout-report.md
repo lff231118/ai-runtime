@@ -52,14 +52,14 @@
 
 ---
 
-## 4. 当前代码状态（工作树已改，TSC_EXIT=0，未提交）
+## 4. 当前代码状态（已提交 9297ae6，TSC_EXIT=0）
 
 | 文件 | 改动 | 状态 |
 |---|---|---|
-| `src/providers/BaseWebChatAdapter.ts` | 2 处 `private→protected`（pinModel / pinModelTrace；scanKeywordNodes 经核验千问未引用、保持 private），零逻辑变更 | 工作树已改，`TSC_EXIT=0` |
-| `src/providers/qianwen.ts` | 新增 `pinModel` override（v6：模型效果驱动候选链 + 后置校验 M + 模式后置校验 A/B/C）+ `import type { Page }`；`CONFIG.modelPin = { optionText: '快速' }`（出厂默认钉快速，模型不钉） | 工作树已改，`TSC_EXIT=0`（约 +270 行） |
+| `src/providers/BaseWebChatAdapter.ts` | 2 处 `private→protected`（pinModel / pinModelTrace；scanKeywordNodes 经核验千问未引用、保持 private），零逻辑变更 | 已提交 9297ae6（`TSC_EXIT=0`） |
+| `src/providers/qianwen.ts` | 新增 `pinModel` override（v6：模型效果驱动候选链 + 后置校验 M + 模式后置校验 A/B/C）+ `import type { Page }`；`CONFIG.modelPin = { optionText: '快速' }`（出厂默认钉快速，模型不钉） | 已提交 9297ae6（`TSC_EXIT=0`，约 +270 行） |
 
-> 未提交（用户铁律：未授权不 push）。`qianwen.ts` 始终回到出厂默认（探针脚本自动注入 modelPin 并在收尾必还原）。
+> 已提交 `9297ae6`（review-first：经 Claude 逐字核验 `git show` 后由 Silver 签字推送）。`qianwen.ts` 始终回到出厂默认（探针脚本自动注入 modelPin 并在收尾必还原）。
 
 ### 4.1 审查追加修复（Claude 复核抓出，本收口范围内收紧）
 
@@ -116,7 +116,7 @@ Claude 在核验工作树 diff 时指出：原 `private→protected` 拟放宽 3
 
 **P1（非阻塞，整洁度待办，不在本次收口范围）：**
 3. **诊断代码残留**：override 内 `TRIG_SELS` dump / `trigAttrs` / `btnDump` / `menuDump` / `optInfo` 等取证脚手架仍在，best-effort 不报错但可读性差，留后续独立任务清理。
-4. **未 push**：本地改动待统一 commit + 审查（用户铁律：未授权不 push）；push 后需 Silver 自有 GitHub MCP 独立核验（类比 §20）。
+4. **已 push**：本任务已于 2026-09-03 随 commit `9297ae6` 提交，经 Claude 逐字核验 `git show` 后由 Silver 签字推送；推送后由 Silver 自有 GitHub MCP 独立核验（类比 §20）。
 
 **P2（证据完整性待办，非阻塞）：**
 5. **a5 降级路径 v6-code 下补跑**：早期验证轮实测 `model:'不存在X' → 降级(前向兼容) 模型未切换(保持当前)；模式钉选=思考研究 生效=true`，语义正确；建议在 v6 代码下重跑一次以与 a2/m1/baseline 同基线（低风险的完整性补全，非阻塞）。
@@ -151,4 +151,4 @@ Claude 在核验工作树 diff 时指出：原 `private→protected` 拟放宽 3
 
 ---
 
-*报告状态（2026-09-03 收口）：模式切换 ✅ / 模型切换 ✅ / 出厂默认钉快速 ✅ —— 三者均经真机后置校验闭环（a2/m1/baseline）。v6 修复模型触发器 `aria-expanded` 依赖假象已闭环。待办：a5 降级补跑（低风）、诊断清理、统一 commit + Silver GitHub MCP 独立核验、GUI 统一改造（千问收口后启动）。*
+*报告状态（2026-09-03 收口）：模式切换 ✅ / 模型切换 ✅ / 出厂默认钉快速 ✅ —— 三者均经真机后置校验闭环（a2/m1/baseline）。v6 修复模型触发器 `aria-expanded` 依赖假象已闭环。待办：a5 降级补跑（低风）、诊断清理、GUI 统一改造（千问收口后启动）。*

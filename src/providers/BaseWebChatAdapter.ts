@@ -367,6 +367,7 @@ export abstract class BaseWebChatAdapter implements ProviderAdapter {
       const already = modelNodes.find((c) => c.text.includes(optionText));
       if (already) {
         this.dbg(`modelPin: 当前已是「${optionText}」（<${already.tag} class="${already.cls}">），跳过`);
+        this.pinModelTrace(`当前已是「${optionText}」→ 跳过(无操作, 不触发切换)`);
         return;
       }
 

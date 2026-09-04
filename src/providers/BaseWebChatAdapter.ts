@@ -1136,8 +1136,17 @@ export abstract class BaseWebChatAdapter implements ProviderAdapter {
       };
     }
 
-    // primary：网络优先，空则回退
-    if (netText && netText.length > 0) {
+    // primary：网络优先，但需通过可信性门禁，避免搜索模式中间态（如千问"网页搜索完成"6字）
+    // 劫持完整 DOM 正文（#189-A）。门禁两条（AND）：
+    //   ① 绝对下限 MIN_NET_TEXT_LEN：排除空壳/极短状态提示；
+    //   ② 相对下限：netText 不得明显短于 DOM 正文 selText（取 0.5 比例），
+    //      否则判定为不完整/中间态，回退 DOM（selText 为权威完整源）。
+    // 对普通（非搜索）模式零回归：正常回复 netText≈selText，比例≈1.0，稳定通过。
+    const MIN_NET_TEXT_LEN = 50;
+    const netLen = netText ? netText.length : 0;
+    const selLen = selText.length;
+    const netLongEnough = netLen >= MIN_NET_TEXT_LEN && (selLen === 0 || netLen >= selLen * 0.5);
+    if (netText && netLongEnough) {
       return {
         text: netText,
         source: 'network',

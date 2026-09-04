@@ -452,8 +452,12 @@ const CAP_MODE_LABELS: Record<string, string> = {
 
 // #161：仅对「支持 modelPin 的 provider」渲染行（本版=千问+元宝）。
 // 模式下拉选项须逐字匹配各 provider DOM 真实标签（千问「快速」≠ 元宝「快速回答」）。
+// ⚠️ #191 修正：千问真实模式 = 「快速」/「思考研究」，**没有「深度思考」也没有「专家模式」**。
+//    证据（data/debug/model-pin.log）：钉「深度思考」3 次全部 `模式选项「深度思考」count=0`
+//    未命中；「思考研究」count=1 且切换成功 2 次（09-03 01:19 / 02:57）。此前误写成
+//    「深度思考」会导致选了也静默降级（与用户遇到的「切了没生效」同因）。
 const PROVIDER_MODE_OPTIONS: Record<string, string[]> = {
-  qianwen: ['快速', '深度思考'],
+  qianwen: ['快速', '思考研究'],
   yuanbao: ['快速回答', '深度思考', '专家模式'],
 };
 // 已知模型列表（下拉选项；易过时，以各 provider 当前页面为准）。

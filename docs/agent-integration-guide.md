@@ -1,7 +1,7 @@
 # AI Runtime — Agent 调用使用文档（外部集成指南）
 
-> 适用对象：需要把 AI Runtime 当作"模型执行节点"来调用的外部 Agent（如 Hermes、OpenClaw）。
-> 适用版本：AI Runtime v2（`dist/cli/index.js` + `RuntimeHttpServer`，commit `bd87430` 起）。
+> 适用对象：需要把 AI Runtime 当作"模型执行节点"来调用的外部 Agent（如 Hermes/翠花、OpenClaw）。
+> 适用版本：AI Runtime v2（`dist/cli/index.ts` + `RuntimeHttpServer`）。覆盖能力：HTTP `/run` 调用、`/control/start` 自启浏览器、**模型/模式钉选（modelPin，2026-09-02 起）**。最后核对：2026-09-04。
 
 ## 0. 一句话结论
 
@@ -152,7 +152,7 @@ node "<AI Runtime 安装目录>/resources/app/dist/cli/index.js" run \
 | POST | `/api/providers/{name}/login/confirm` | 「我已登完·保存」 |
 | GET | `/api/stream/status` | SSE：实时状态流 |
 | GET | `/api/stream/logs` | SSE：Core 日志流 |
-| GET / PUT | `/api/settings` | 读取 / 修改设置（代理、captureMode、debug） |
+| GET / PUT | `/api/settings` | 读取 / 修改设置（代理、captureMode、debug、**modelPin 钉选，见 §10**） |
 
 ## 6. 推荐的最小 Agent 工作流
 
@@ -192,6 +192,7 @@ node "<AI Runtime 安装目录>/resources/app/dist/cli/index.js" run \
 | `/api/providers` 里某 provider 报 `online` 但调用失败 | `online` 是「尽力而为」：基于 session 文件存在 + 在线探测，探测窗口内可能乐观误报。调用方**务必处理 `/run` 的 `ok:false`**，不要盲信 `online` |
 | `/run` 走完但超时 / 停在登录 | 该 provider 未登录 → 人工登一次 |
 | `404 not found` | 路径 / 方法拼错，对照 §5 |
+| `/run` 返回 `ok:true` 但回复为空 / 明显不是你要的内容 | **检查请求体字段名是不是写成了 `message`（错误）而非 `prompt`（正确）**。服务端只认 `body.prompt`（`RuntimeHttpServer.ts` 的 `run` handler），用 `message` 会使 `prompt` 为空被发出。先查本指南 §11 或源码确认字段名，绝不猜 |
 | gemini 报 429 | Google 风控，换其他 provider 或将其改回 shadow 模式 |
 
 > `/run` 的错误统一结构：`{ "ok": false, "code": "BROWSER_NOT_STARTED" | "SESSION_INVALID" | "RUN_FAILED", "message": "<可读错误>", "provider": "<name>" }`。调用方用 `ok` 字段判断是否成功，用 `code` 区分失败类型。
@@ -215,3 +216,79 @@ node "<AI Runtime 安装目录>/resources/app/dist/cli/index.js" run \
 2. **第二层（代码兜底）**：`stripArtifactReferenceTokens` 作为 `QIANWEN_PROTOCOL` / `YUANBAO_PROTOCOL` 的 `postProcess`，对上面 4 类占位符统一剔除（仅删 token，相邻正文不损）。剥离模式经**注册表**管理：`ARTIFACT_PATTERNS` 初始含「千问文档卡片」+「元宝 `@replace`」两类，运行时经 `registerArtifactPattern()` 再追加「千问视频卡片 `video_note_list`」+「元宝 `@mark_underline`」两类（注册时强制 `g` 标志 fail-fast）。新增 provider 的占位符只需调 `registerArtifactPattern()` 登记，无需改核心逻辑；翠花 2026-08-30 实测后已追加后两类。
 
 > 经验：属「绕过坑」而非代码缺陷 —— 用户 / 上游 Agent 使用时主动要求纯文字即可，无需为 churn。两层都到位后，这类占位符不会再影响验收。
+
+## 10. 模型 / 模式钉选（modelPin）
+
+> 能力上线：2026-09-02（元宝两级联动钉选 `d61207f` → 千问 override `9297ae6` → 统一 GUI 下拉 `c330fba`）。**允许外部 Agent 在调用前就锁定某 provider 的「模式 / 模型」，避免每次手动选 / 避免 provider 偏好残留导致慢速模式。**
+
+### 10.1 是什么
+
+`modelPin` 是一份**持久化配置**：为某个 provider 指定「下次 `/run` 时自动套用的模式 + 可选模型」。Core 在每次 `/run` 发 prompt **之前**，读取该配置并尝试把页面切到目标模式/模型（若当前已是目标则跳过，不抢占）。
+
+- 适用场景：元宝默认被 provider 偏好持久化成「专家模式」→ 回复慢、易超时；钉成「快速回答」即可规避。千问出厂即钉「快速」避免继承慢速模式。
+- **不抢占、不立即切**：设置后立即生效，但只在下一次 `/run` 时套用（不会在 GUI 空闲时乱点页面）。设置后**无需重启 Core**。
+
+### 10.2 怎么设（HTTP API）
+
+`PUT /api/settings`，body 里带 `modelPin` 字段：
+
+```json
+{
+  "modelPin": {
+    "yuanbao": { "optionText": "深度思考", "model": "Hy3" },
+    "qianwen": { "optionText": "快速" }
+  }
+}
+```
+
+- `optionText`：**模式名，必须逐字匹配该 provider 页面 DOM 里的真实标签**（见 10.3）。不匹配会静默降级——保持当前模式、不报错、不切换。
+- `model`：**可选**。省略则只钉模式、不钉模型（模型走页面默认 / provider 内置默认）。
+- **清除（还原出厂默认不钉）**：把该 provider 设为 `null`：
+
+```json
+{ "modelPin": { "yuanbao": null } }
+```
+
+- 热生效：`PUT` 成功后配置立即写盘并载入内存，**下一次 `/run` 即套用**，无需 `control/stop` / `restart`。
+
+### 10.3 各 provider 合法 `optionText` 值（2026-09-04 核实）
+
+> ⚠️ **这些值是页面 DOM 真实标签，provider 改版会变。以你本机实际页面为准；下方为当前核实值。**
+
+| provider | 模式 `optionText`（合法值） | 模型（可选，`model` 字段） |
+|---|---|---|
+| `yuanbao` 元宝 | `快速回答` / `深度思考` / `专家模式` | `Hy3` / `DeepSeek` / `Hy4 preview` |
+| `qianwen` 千问 | `快速` / `深度思考`（**无专家模式**） | `Qwen3.7-千问` / `Qwen3.8-Max` / `Qwen3.7-Max` / `Qwen3.6-Flash` |
+| `chatgpt` / `claude` / `gemini` / `deepseek` / `qwen` | 以各 provider 当前页面 DOM 标签为准（本指南未逐一核实，调用前请先在 GUI 下拉或页面查看真实文本） | 同上，以页面为准 |
+
+> GUI 里「元宝 / 千问」两家的模式、模型已做成下拉（含「不钉 / 出厂默认」哨兵项），选完即 `PUT /api/settings` 持久化；外部 Agent 直接 `PUT` 等价于在 GUI 选。
+
+### 10.4 怎么验证生效（可选，排错用）
+
+1. 启动 Core 时设 `AIRUNTIME_DEBUG=1`（仅 debug 模式 `modelPin` 才落盘诊断）：
+   ```
+   set AIRUNTIME_DEBUG=1
+   node_modules\.bin\tsx.cmd src\cli\index.ts serve
+   ```
+2. 调一次 `/run` 后，查 `data/debug/model-pin.log`：
+   - 成功切换：`切换结果=成功 当前=<optionText>`
+   - 已在该模式（无操作）：`当前已是「<optionText>」→ 跳过(无操作, 不触发切换)`
+   - 未命中（降级）：`切换结果=降级(前向兼容)...` / `未命中模式选项=... → 降级` —— 多半是 `optionText` 拼写 / 标签不匹配，回去核对 10.3。
+
+### 10.5 常见坑
+
+- **`optionText` 不逐字匹配 = 静默无效果**：Core 找不到匹配标签时**不报错、保持当前**，调用方只会发现「没切过去」。务必用 10.3 的精确字符串。
+- **`model` 拼错同理静默降级**：模型名未定位时只钉模式、模型保持当前，不抛错。
+- **不要和 `prompt` 混在同一个 `/run` body 里**：`modelPin` 走 `/api/settings`（独立 `PUT`），`prompt` 走 `/api/providers/{name}/run`。两者是不同端点、不同请求。
+
+## 11. 调用红线：先查字段名，绝不猜
+
+> 2026-09-04 翠花实测踩坑：向 `/run` 发了 **`message`** 字段，而源码实际只认 **`prompt`** → 服务端 `body.prompt` 为空 → 发出空 prompt / 调用异常。根因是「凭记忆猜字段名」，没查本指南或源码。
+
+**三条铁律（调用方务必遵守）：**
+
+1. **发请求前先查本指南或源码确认字段名，绝不凭记忆猜。** `/run` 的请求体字段是 **`prompt`**（不是 `message`、不是 `text`、不是 `query`）。源码锚点：`src/server/RuntimeHttpServer.ts` 的 `run` handler 读 `body.prompt`。
+2. **中文 prompt 一律走文件投递**（见 §3.2），不内联到命令行 `-d` / `--data`（GBK 终端污染 UTF-8 → 模型收到乱码）。
+3. **务必处理 `/run` 的 `{ok:false}` 响应**（见 §8），不要盲信 `/api/providers` 的 `online` 乐观状态。
+
+> 排错口诀：**字段名对不对？中文走没走文件？`ok` 看了没？** 三问能挡掉 90% 的"服务调不通"假象。

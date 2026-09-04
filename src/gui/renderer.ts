@@ -453,14 +453,14 @@ const CAP_MODE_LABELS: Record<string, string> = {
 // #161：仅对「支持 modelPin 的 provider」渲染行（本版=千问+元宝）。
 // 模式下拉选项须逐字匹配各 provider DOM 真实标签（千问「快速」≠ 元宝「快速回答」）。
 const PROVIDER_MODE_OPTIONS: Record<string, string[]> = {
-  qianwen: ['快速', '深度思考', '专家模式'],
+  qianwen: ['快速', '深度思考'],
   yuanbao: ['快速回答', '深度思考', '专家模式'],
 };
-// 已知模型建议（仅作 <datalist> 提示，易过时；非枚举约束，运行时仍子串匹配）。
-// 元宝模型名待核实 → 留空，任何非空前模型输入都会触发精确比对提示（见 checkModelPinWarn）。
+// 已知模型列表（下拉选项；易过时，以各 provider 当前页面为准）。
+// 元宝当前模型：Hy3 / DeepSeek / Hy4 preview（2026-09-04 核实）；千问当前模型：3.7 系列 + 3.6-Flash（截图核实）。
 const PROVIDER_MODEL_DATALIST: Record<string, string[]> = {
-  qianwen: ['Qwen3.6-Flash', 'Qwen3.8-Max', 'Qwen3.5-Max', 'Qwen-Plus', 'Qwen-Turbo'],
-  yuanbao: [],
+  qianwen: ['Qwen3.7-千问', 'Qwen3.8-Max', 'Qwen3.7-Max', 'Qwen3.6-Flash'],
+  yuanbao: ['Hy3', 'DeepSeek', 'Hy4 preview'],
 };
 const MODE_PIN_NONE = '__none__'; // 不钉哨兵值
 // 「不钉」哨兵项的显示文案：各 provider 出厂默认不同，须逐字说明「回落到什么」
@@ -541,54 +541,35 @@ function renderModelPinRows(
     }
     if (!current) modeSel.value = MODE_PIN_NONE;
 
-    // 模型自由文本框 + datalist 建议
-    const modelInput = document.createElement('input');
-    modelInput.type = 'text';
-    modelInput.className = 'set-input';
-    modelInput.placeholder = '模型(可选)';
-    modelInput.style.flex = '0 0 auto';
-    modelInput.style.width = '150px';
-    modelInput.dataset.provider = name;
-    modelInput.dataset.kind = 'model';
-    modelInput.value = current?.model ?? '';
-    const listId = `model-datalist-${name}`;
-    const dl = document.createElement('datalist');
-    dl.id = listId;
+    // 模型下拉（含「不钉/默认」哨兵，与模式下拉同构）
+    const modelSel = document.createElement('select');
+    modelSel.className = 'set-input';
+    modelSel.style.flex = '0 0 auto';
+    modelSel.style.width = '150px';
+    modelSel.dataset.provider = name;
+    modelSel.dataset.kind = 'model';
+    const modelNoneOpt = document.createElement('option');
+    modelNoneOpt.value = MODE_PIN_NONE;
+    modelNoneOpt.textContent = '不钉(默认模型)';
+    modelSel.appendChild(modelNoneOpt);
     for (const m of PROVIDER_MODEL_DATALIST[name] ?? []) {
-      const o = document.createElement('option');
-      o.value = m;
-      dl.appendChild(o);
+      const opt = document.createElement('option');
+      opt.value = m;
+      opt.textContent = m;
+      if (current?.model && current.model === m) opt.selected = true;
+      modelSel.appendChild(opt);
     }
-    modelInput.setAttribute('list', listId);
-
-    // 精确比对提示（手打或选 datalist 中已知项=等价，不报；非空且非已知项=报）
-    const warn = document.createElement('span');
-    warn.className = 'muted';
-    warn.style.color = '#ffc107';
-    warn.style.fontSize = '11px';
-    warn.style.flex = '1 1 auto';
-    modelInput.addEventListener('input', () => checkModelPinWarn(name, modelInput, warn));
+    if (!current?.model) modelSel.value = MODE_PIN_NONE;
 
     const src = document.createElement('span');
     src.className = 'muted';
     src.textContent = `来源:${modelPin[name]?.source ?? 'config'} · 下次对话生效`;
 
-    row.append(label, modeSel, modelInput, dl, warn, src);
+    row.append(label, modeSel, modelSel, src);
     modelPinList.append(row);
-    checkModelPinWarn(name, modelInput, warn); // 初始（如回填了陌生文本）
   }
 }
 
-/** #161：模型输入精确比对提示（非阻塞，仅告知，不阻止保存） */
-function checkModelPinWarn(name: string, input: HTMLInputElement, warn: HTMLSpanElement): void {
-  const v = input.value.trim();
-  const known = PROVIDER_MODEL_DATALIST[name] ?? [];
-  if (v === '' || known.includes(v)) {
-    warn.textContent = '';
-  } else {
-    warn.textContent = `模型名「${v}」与已知模型不完全一致，将按模糊匹配；未命中会静默保持当前模型、不报错`;
-  }
-}
 
 /** 拉取当前设置并填充表单 */
 async function loadSettings(): Promise<void> {
@@ -611,8 +592,8 @@ async function loadSettings(): Promise<void> {
     setDebugSource.textContent = s.debug.source ? `来源:${s.debug.source}` : '';
     renderCaptureModeRows(s.captureMode);
     renderModelPinRows(s.modelPin);
-    // 代理 pending 重启时，启用重启按钮并提示
-    restartBrowserBtn.disabled = !s.pendingRestart.proxy;
+    // #190：「重启浏览器」常态可用（不再限定仅代理变更后才启用），便于随时重建浏览器应用全部设置
+    restartBrowserBtn.disabled = false;
     if (s.pendingRestart.proxy) {
       settingsStatus.textContent = '⚠ 代理已修改，需点「重启浏览器」生效';
       settingsStatus.style.color = '#ffc107';
@@ -645,10 +626,11 @@ async function saveSettings(): Promise<void> {
       modelPin[name] = null;
       return;
     }
-    const modelEl = modelPinList.querySelector<HTMLInputElement>(
-      `input[data-kind="model"][data-provider="${name}"]`,
+    const modelEl = modelPinList.querySelector<HTMLSelectElement>(
+      `select[data-kind="model"][data-provider="${name}"]`,
     );
-    const modelVal = modelEl?.value.trim() ?? '';
+    const rawModel = modelEl?.value.trim() ?? '';
+    const modelVal = rawModel === MODE_PIN_NONE ? '' : rawModel;
     modelPin[name] = modelVal ? { optionText: modeVal, model: modelVal } : { optionText: modeVal };
   });
 
@@ -685,7 +667,6 @@ async function saveSettings(): Promise<void> {
       } else {
         settingsStatus.textContent = '✓ 已保存，立即生效';
         settingsStatus.style.color = '#3ddc84';
-        restartBrowserBtn.disabled = true;
       }
       await loadSettings(); // 刷新 source 徽标
     } else {
@@ -697,11 +678,11 @@ async function saveSettings(): Promise<void> {
   }
 }
 
-/** 重启浏览器以应用新代理（Step 5 §4.4） */
+/** #190：重启浏览器（常态可用）——stop→start 重建浏览器并应用当前全部设置（含代理 / modelPin） */
 async function restartBrowser(): Promise<void> {
   if (currentPort == null) return;
   if (!window.confirm('重启浏览器会中断正在进行的任务，确定要重启吗？')) return;
-  logOp('→ POST /api/settings/restart（应用新代理）');
+  logOp('→ POST /api/settings/restart（重启浏览器并应用当前设置）');
   try {
     const res = await fetch(`http://127.0.0.1:${currentPort}/api/settings/restart`, {
       method: 'POST',
@@ -709,9 +690,8 @@ async function restartBrowser(): Promise<void> {
     const txt = await res.text();
     logOp(`← /api/settings/restart HTTP ${res.status} ${txt}`);
     if (res.ok) {
-      settingsStatus.textContent = '✓ 浏览器已用新代理重启';
+      settingsStatus.textContent = '✓ 浏览器已重启（设置已应用）';
       settingsStatus.style.color = '#3ddc84';
-      restartBrowserBtn.disabled = true;
       await loadSettings();
       renderControls();
     } else {

@@ -49,7 +49,7 @@ export interface ProviderConfig {
    * 发送前强制锁定对话模式（best-effort，绝不影响主流程）。
    * 用途：部分站点（如元宝）把「快速回答 / 深度思考 / 专家模式」偏好持久化进 storageState，
    * 一旦保存登录态时处于非默认模式（如专家模式），之后每次 /run 都继承该模式 → 慢且结构不同 →
-   * 易触发 120s 硬上限超时拿不到结果。配置后，sendPrompt 在打字前尝试把模式切回 optionText。
+   * 易触发 180s 硬上限超时拿不到结果。配置后，sendPrompt 在打字前尝试把模式切回 optionText。
    * - 用可见文本定位模式下拉（不依赖易变 CSS class），仅当页面上能定位到模式标签时才介入；
    * - 当前已是 optionText → 跳过（避免无谓点击/误触）；
    * - 找不到标签 / 点击失败 → 静默跳过（仅 dbg 日志），绝不抛错。
@@ -73,13 +73,13 @@ export interface CaptureAnswerResult {
   netError?: string;
   /**
    * 网络捕获是否「完整收尾」（非截断兜底）。
-   * true=正常收尾（命中 endMarker / 静默窗自然到期）；false=120s 硬上限被迫截断兜底（结果可能不完整）。
+   * true=正常收尾（命中 endMarker / 静默窗自然到期）；false=180s 硬上限被迫截断兜底（结果可能不完整）。
    * 呼应 2026-08-26 累积修复硬性要求①：让调用方/排查者能区分两种返回路径。
    */
   netComplete?: boolean;
   /**
    * 对外透出字段（统一命名为 truncated，语义直白）：true = 结果可能不完整。
-   * 对应 netComplete===false（网络 120s 硬上限被迫截断兜底）。
+   * 对应 netComplete===false（网络 180s 硬上限被迫截断兜底）。
    * ⚠️ 语义分叉（2026-08-26 评审）：true 可能同时覆盖「硬超时兜底截断」与「网络中断/解析失败」两类，
    * 当前无法从一个布尔字段精确区分具体原因，调用方应统一视为「结果可能不完整，需谨慎/重试」，
    * 不要隐含「true 就等于超时」的简化假设（详见 agent-integration-guide.md §7）。

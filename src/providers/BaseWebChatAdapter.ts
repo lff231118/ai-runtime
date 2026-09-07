@@ -6,7 +6,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { resolveHardCapMs } from '../config/hardCap.js';
 
-/** shadow 模式下网络捕获的有界超时：网络结果非权威，仅记相似度，不必等满 120s */
+/** shadow 模式下网络捕获的有界超时：网络结果非权威，仅记相似度，不必等满 15s（SHADOW_NET_TIMEOUT_MS） */
 const SHADOW_NET_TIMEOUT_MS = 15_000;
 
 /** 信号 C 早期降级探测窗：网络监听在该窗内完全没匹配到候选响应（如 chatgpt 协议 pathname 失配），立即降级回 A/B，避免空等整窗卡死。 */
@@ -24,9 +24,9 @@ const SEND_INPUT_WAIT_MS = 60_000;
  * waitForResponse 整体硬上限（呼应 end-to-end-runbook.md §2）。
  * 背景：primary provider（chatgpt/claude/deepseek/qwen/qianwen/yuanbao）走信号 C（网络权威），当 DOM 容器
  * 选择器失效时网络通道会兜底补全——慢速 provider（qwen 实测 ~100s）合法耗时远超旧的 90s 约定。
- * 故取 120s 作为整体硬上限：① 给 qwen 这类慢速 provider 留余量；② 让调用方（Hermes/OpenClaw）
- * 能据此设定确定性的客户端超时（≥120s），避免「服务器即将成功却先被自己 90s 超时掐断」的假阴性。
- * 计算方式：从 start 起算的剩余预算 = max(0, HARD_CAP - elapsed)，确保整体 wall-clock ≤ 120s。
+ * 故取 180s 作为整体硬上限（resolveHardCapMs() 默认 180000）：① 给 qwen 这类慢速 provider 留余量；② 让调用方（Hermes/OpenClaw）
+ * 能据此设定确定性的客户端超时（≥180s），避免「服务器即将成功却先被自己 90s 超时掐断」的假阴性。
+ * 计算方式：从 start 起算的剩余预算 = max(0, HARD_CAP - elapsed)，确保整体 wall-clock ≤ 180s。
  */
 // 整体硬上限信封（呼应 ResponseListener.RESPONSE_HARD_CAP_MS）。
 // 单一解析点 `resolveHardCapMs()`（同 ResponseListener）：env > settings.json > 默认 180000。
@@ -850,13 +850,13 @@ export abstract class BaseWebChatAdapter implements ProviderAdapter {
     // 旧逻辑：DOM 容器门禁是硬前置，60s 未出现即 throw → primary（网络权威）provider 却因过时选择器直接废。
     // 新逻辑：DOM 门禁与网络监听**并行**；网络命中即放行（绕过 DOM 门禁），DOM 失败也不立即抛，
     //   而是复用 netPromise 已占的「剩余 timeout 预算」补判；两者都失败才 throw。
-    // 超时预算（回应 Claude Q1，对应 runbook §2「90s 兜底」已收敛为显式 120s 硬上限）：
+    // 超时预算（回应 Claude Q1，对应 runbook §2「90s 兜底」已收敛为显式 180s 硬上限，resolveHardCapMs() 默认 180000）：
     //   - DOM 门禁上限 containerGateMs = min(timeout, 60_000)，不变；且为「并行门禁」之一，不叠加。
     //   - 信号 C 探测窗 SIGNAL_C_PROBE_MS=10s（命中后等完整正文，上限 = 剩余 HARD_CAP 预算）；
     //   - 信号 B 内部硬超时 min(timeout, 90_000) 不变（仅 shadow 无信号 C 的 provider 走此路径）；
-    //   - **整体硬上限 WAIT_RESPONSE_HARD_CAP_MS = 120_000**：remaining 从 start 起算
-    //     = max(0, min(timeout, 120s) - elapsed)，保证整体 wall-clock ≤ 120s（不依赖 loose 的 180s timeout）。
-    //     翠花实测 qwen（选择器失效→网络兜底补全）合法耗时 ~98.5s，120s 留足余量；调用方客户端超时须 ≥120s。
+    //   - **整体硬上限 WAIT_RESPONSE_HARD_CAP_MS = 180_000**：remaining 从 start 起算
+    //     = max(0, min(timeout, 180s) - elapsed)，保证整体 wall-clock ≤ 180s（与 RESPONSE_HARD_CAP_MS 同源 resolveHardCapMs()）。
+    //     翠花实测 qwen（选择器失效→网络兜底补全）合法耗时 ~98.5s，180s 留足余量；调用方客户端超时须 ≥180s。
     //   - DOM 门禁与信号 C 并行（Promise.race），DOM 失败不立即 throw，而是公平给网络一次机会；
     //     网络亦失败时两者皆败才抛区分性错误。
     if (hasContainer && netActive) {

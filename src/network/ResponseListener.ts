@@ -28,7 +28,7 @@
  * ║   ② 静默窗 SILENT_WINDOW_MS 内无新匹配响应 → 视为收尾（正常，仅无 endMarker  ║
  * ║      协议如 gemini 才走此路；http-sse 协议末批必带 endMarker，故正常路径不    ║
  * ║      依赖静默窗，零额外延迟）；                                              ║
- * ║   ③ 120s 硬上限 RESPONSE_HARD_CAP_MS → 被迫截断兜底，返回已累积文本 +         ║
+ * ║   ③ 180s 硬上限 RESPONSE_HARD_CAP_MS → 被迫截断兜底，返回已累积文本 +         ║
  * ║      complete=false（诚实标注可能不完整，绝不丢弃已捕获内容）。               ║
  * ║ 硬性要求（Claude 审评）：① 区分「完整收尾」vs「硬超时兜底」两种返回路径；     ║
  * ║   ② 超时兜底返回已累积文本，不空返；③ 累积后 matches() 过滤更敏感，已收紧    ║
@@ -79,7 +79,7 @@ export interface CapturedResult {
   text: string;
   /**
    * true = 正常收尾（命中 endMarker 或静默窗自然到期）；
-   * false = 120s 硬上限被迫截断兜底（结果可能不完整）。
+   * false = 180s 硬上限被迫截断兜底（结果可能不完整）。
    * 调用方/排查者据此可明确分辨这次结果是否可能不完整。
    */
   complete: boolean;
@@ -207,7 +207,7 @@ export class ResponseListener {
       // 硬性要求①：截断兜底路径明确告警，调用方/排查者据此知结果可能不完整
       console.warn(
         `[ResponseListener:${typeof this.cfg.host === 'string' ? this.cfg.host : this.cfg.host.source}] ` +
-          `120s 硬上限截断兜底：返回已累积 ${result.text.length} 字符 / ${result.matchedResponses} 个匹配响应，` +
+          `180s 硬上限截断兜底：返回已累积 ${result.text.length} 字符 / ${result.matchedResponses} 个匹配响应，` +
           `complete=false（结果可能不完整，非完整收尾）`,
       );
     }
@@ -306,7 +306,7 @@ export class ResponseListener {
 
   /**
    * 等待响应体读取完成并返回正文（不消费监听）。
-   * 监听自身保证在 endMarker / 静默窗 / 120s 硬上限三选一收尾；本方法仅设一个软超时，
+   * 监听自身保证在 endMarker / 静默窗 / 180s 硬上限三选一收尾；本方法仅设一个软超时，
    * 超时返回 null（交由上层降级），但**不取消监听**（监听仍可能在之后自然收尾，供 captureAnswer 取完整文本）。
    */
   waitCompleteText(timeoutMs: number): Promise<string | null> {
@@ -327,8 +327,8 @@ export class ResponseListener {
 
   /**
    * 等待完成并返回累积结果（带软超时）。
-   * ⚠️ 不依赖外部 reject：监听自身保证 120s 硬上限内 resolve（截断兜底亦返回已累积文本，呼应硬性要求②）。
-   * timeoutMs 仅作「提前返回已累积文本」的软上限（如 shadow 模式 15s 不必等满 120s），
+   * ⚠️ 不依赖外部 reject：监听自身保证 180s 硬上限内 resolve（截断兜底亦返回已累积文本，呼应硬性要求②）。
+   * timeoutMs 仅作「提前返回已累积文本」的软上限（如 shadow 模式 15s 不必等满 180s），
    * 软超时到点返回当前已累积的最佳努力文本（complete=false），**绝不空返、绝不丢弃已捕获内容**。
    * 返回结构含 complete 字段，调用方可据此区分「完整收尾」vs「截断兜底」（呼应硬性要求①）。
    */

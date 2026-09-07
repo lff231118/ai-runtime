@@ -562,28 +562,31 @@ export abstract class BaseWebChatAdapter implements ProviderAdapter {
         await page.waitForTimeout(800);
         await dumpCard('runF.步1开卡后全子树');
 
-        // 步2：点卡内模型切换器(文本含 Hy4 preview 或 模型 且可点击) → 应展开模型列表(独立浮层)
-        const step2 = await page
-          .evaluate(() => {
-            const card = Array.from(document.querySelectorAll('*')).find((el) => {
-              const cls = typeof (el as HTMLElement).className === 'string' ? (el as HTMLElement).className : '';
-              return /z-\[2500\]/.test(cls) && (el as HTMLElement).getBoundingClientRect().width > 0;
-            }) as HTMLElement | undefined;
-            if (!card) return '未找到卡';
-            const cands = Array.from(card.querySelectorAll('button,[role="button"],[aria-haspopup],div')).filter((el) => {
-              const t = (el.textContent || '').trim();
-              const rr = (el as HTMLElement).getBoundingClientRect();
-              if (rr.width === 0 || rr.height === 0) return false;
-              const clickable = el.tagName === 'BUTTON' || (el as HTMLElement).getAttribute('role') === 'button' || !!(el as HTMLElement).getAttribute('aria-haspopup');
-              return clickable && (t.includes('Hy4 preview') || t.includes('模型'));
-            }) as HTMLElement[];
-            if (cands.length === 0) return '未找到模型切换器';
-            (cands[0] as HTMLElement).click();
-            return `已点模型切换器(text=${cands[0].textContent?.trim().slice(0, 20)})`;
-          })
-          .catch((e) => `点模型切换器异常: ${String(e).split('\n')[0].slice(0, 120)}`);
+        // 步2：点卡内模型行 → 展开二级模型列表(独立 portal 浮层)。
+        // 修复(run G)：旧版 page.evaluate 内 el.click() 是原生 DOM click，不触发 React 合成事件，
+        //   二级面板(含 Hy3/DeepSeek)永不弹出 → 步3 永远找不到 Hy3 → 静默降级到专家模式。
+        //   改用 Playwright locator.click()（CDP 真实鼠标事件；scan harness 已实证可展开二级面板）。
+        const step2 = await (async (): Promise<string> => {
+          // 元宝两级面板：一级「模型」行 = role=menuitem aria-label="选择模型"
+          const specific = page.locator('[role="menuitem"][aria-label="选择模型"]').first();
+          if (await specific.count().catch(() => 0) > 0) {
+            await specific.click({ timeout: 5000 }).catch((e) => this.pinModelTrace(`runF.步2点击模型行失败: ${String(e).split('\n')[0].slice(0, 120)}`));
+            await page.waitForTimeout(1200);
+            return '已点模型行(aria-label=选择模型)';
+          }
+          // 兜底：文本含「模型」的可点击元素（兼容单级 UI / 其他 provider）
+          const fallback = page.locator('button,[role="button"],[role="menuitem"],[aria-haspopup]').filter({ hasText: '模型' }).first();
+          if (await fallback.count().catch(() => 0) > 0) {
+            await fallback.click({ timeout: 5000 }).catch((e) => this.pinModelTrace(`runF.步2兜底点击失败: ${String(e).split('\n')[0].slice(0, 120)}`));
+            await page.waitForTimeout(1200);
+            return '已点模型行(兜底 text~模型)';
+          }
+          return '未找到模型行';
+        })();
         this.pinModelTrace(`runF.步2=${step2}`);
-        await page.waitForTimeout(900);
+        // 等二级面板出现（含目标模型），最长 5s
+        await page.waitForFunction((m: string) => document.body.innerText.includes(m), TARGET_MODEL, { timeout: 5000 }).catch(() => {});
+        await page.waitForTimeout(400);
 
         // 步2b：全文档扫描所有浮层/子菜单（run E 漏点：模型列表是独立 portal 浮层，不在首个 z-[2500] 卡内）
         const dumpAllPanels = async (tag: string): Promise<any> => {
@@ -630,29 +633,19 @@ export abstract class BaseWebChatAdapter implements ProviderAdapter {
 
         // 步3：若指定了目标模型，则在模型列表浮层里点它；找不到 → 前向兼容降级(按默认发送)，不抛错、不追候选名。
         if (targetModel) {
-          const step3 = await page
-            .evaluate((target: string) => {
-              const el = Array.from(document.querySelectorAll('*')).find((n) => {
-                const t = (n.textContent || '').trim();
-                const rr = (n as HTMLElement).getBoundingClientRect();
-                if (rr.width === 0 || rr.height === 0) return false;
-                const role = (n as HTMLElement).getAttribute('role');
-                const clickable =
-                  n.tagName === 'BUTTON' ||
-                  n.tagName === 'A' ||
-                  role === 'menuitem' ||
-                  role === 'option' ||
-                  role === 'menuitemradio' ||
-                  !!(n as HTMLElement).getAttribute('aria-haspopup');
-                return clickable && (t === target || t.includes(target));
-              }) as HTMLElement | null;
-              if (!el) return null;
-              const tag = (el as HTMLElement).tagName;
-              const role = (el as HTMLElement).getAttribute('role') || '';
-              (el as HTMLElement).click();
-              return `${tag}/${role}`;
-            }, targetModel)
-            .catch((e: unknown) => `异常:${String(e).split('\n')[0].slice(0, 120)}`);
+          // 修复(run G)：改用 Playwright locator.click()（同步2，避免原生 el.click() 不触发 React）。
+          const step3 = await (async (): Promise<string | null> => {
+            const loc = page
+              .locator('[role="menuitemradio"],[role="menuitem"],[role="option"],button')
+              .filter({ hasText: targetModel })
+              .first();
+            const c = await loc.count().catch(() => 0);
+            if (c === 0) return null;
+            const role = (await loc.getAttribute('role').catch(() => '')) || '';
+            const tag = (await loc.evaluate((el) => el.tagName).catch(() => '')) || '';
+            await loc.click({ timeout: 5000 }).catch(() => {});
+            return `${tag}/${role}`;
+          })();
           if (typeof step3 === 'string' && !step3.startsWith('异常:')) {
             this.pinModelTrace(`runF.步3=${targetModel} 命中并点击(${step3})`);
           } else {
@@ -683,23 +676,17 @@ export abstract class BaseWebChatAdapter implements ProviderAdapter {
           this.pinModelTrace('runF.未指定 model → 跳过模型切换，直接在当前模型下钉模式');
         }
 
-        // 步4：真实点击「快速回答」模式 radio（role=menuitemradio，文本含 optionText，限 BUTTON/radio 排除窄描述 span）。
-        // 这是 run F 之前漏掉的真实切换动作；旧逻辑用 getByText(optionText,{exact:true}) 命中非交互子 span 导致 TimeoutError。
-        const clickMode = await page
-          .evaluate((opt: string) => {
-            const hit = Array.from(document.querySelectorAll('button,[role="menuitemradio"]')).find((el) => {
-              const t = (el.textContent || '').trim();
-              const rr = (el as HTMLElement).getBoundingClientRect();
-              if (rr.width === 0 || rr.height === 0) return false;
-              const role = (el as HTMLElement).getAttribute('role');
-              const isRadio = role === 'menuitemradio' || el.tagName === 'BUTTON';
-              return isRadio && t.includes(opt);
-            }) as HTMLElement | undefined;
-            if (!hit) return '未找到';
-            (hit as HTMLElement).click();
-            return `${(hit as HTMLElement).tagName}/${(hit as HTMLElement).getAttribute('role') || ''}`;
-          }, optionText)
-          .catch((e) => `点${optionText}异常: ${String(e).split('\n')[0].slice(0, 120)}`);
+        // 步4：真实点击「快速回答」模式 radio（role=menuitemradio，文本含 optionText，限 BUTTON/radio）。
+        // 修复(run G)：改用 Playwright locator.click()（与步2/步3 一致，避免原生 el.click() 不触发 React）。
+        const clickMode = await (async (): Promise<string> => {
+          const loc = page.locator('button,[role="menuitemradio"]').filter({ hasText: optionText }).first();
+          const c = await loc.count().catch(() => 0);
+          if (c === 0) return '未找到';
+          const role = (await loc.getAttribute('role').catch(() => '')) || '';
+          const tag = (await loc.evaluate((el) => el.tagName).catch(() => '')) || '';
+          await loc.click({ timeout: 5000 }).catch(() => {});
+          return `${tag}/${role}`;
+        })();
         this.pinModelTrace(`步4点${optionText}=${clickMode}`);
         await page.waitForTimeout(500);
       }

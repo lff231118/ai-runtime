@@ -307,7 +307,7 @@ export class QianwenAdapter extends BaseWebChatAdapter {
         const moCount = await modeOpt.count().catch(() => 0);
         this.pinModelTrace(`千问.模式选项「${optionText}」count=${moCount}`);
         if (moCount > 0) {
-          // 诊断③：待点目标项详情（确认点到的是真 menuitemcheckbox，而非包裹容器）
+          // 诊断③：待点目标项详情（确认点到的是真 menuitemcheckbox，而非包裹容器；含禁用态用于判定"模型不支持该模式"）
           const optInfo = await modeOpt
             .evaluate((el) => {
               const r = (el as HTMLElement).getBoundingClientRect();
@@ -315,6 +315,7 @@ export class QianwenAdapter extends BaseWebChatAdapter {
                 tag: el.tagName,
                 role: el.getAttribute('role') || '',
                 state: el.getAttribute('data-state') || '',
+                disabled: el.getAttribute('data-disabled') || el.getAttribute('aria-disabled') || '',
                 cls: (typeof el.className === 'string' ? el.className : '').slice(0, 70),
                 text: (el.textContent || '').trim().slice(0, 30),
                 rect: `${Math.round(r.x)},${Math.round(r.y)} ${Math.round(r.width)}x${Math.round(r.height)}`,
@@ -323,49 +324,67 @@ export class QianwenAdapter extends BaseWebChatAdapter {
             .catch(() => null);
           this.pinModelTrace(`诊断.待点目标项=${JSON.stringify(optInfo)}`);
 
-          await modeOpt.click({ timeout: 5000 }).catch((e) => this.pinModelTrace(`千问.点击模式选项失败: ${String(e).split('\n')[0].slice(0, 120)}`));
-          await page.waitForTimeout(800);
-
-          // 【后置校验 A】读触发器按钮文本 —— 不依赖重新展开，若按钮文本随模式变化则是最直接证据
-          //   （v2 只有 B 一条路，而 B 的重新展开超时被空 catch 吞掉 → 误判"模式未变"，见 01:39:47→01:39:57 的 9.4s）
-          const trigAfter = await page.locator(trigSel).first().innerText({ timeout: 3000 }).catch(() => '');
-          this.pinModelTrace(`千问.后置校验A 触发器文本 点击后=${trigAfter.trim()} (选择器=${trigSel})`);
-
-          // 【后置校验 B】重新展开菜单读回 checked 项（带重试，且失败要落盘，不再空 catch 吞掉）
-          let verify = '';
-          for (let i = 0; i < 2 && !verify.trim(); i++) {
-            await page.locator(trigSel)
-              .first()
-              .click({ timeout: 5000 })
-              .catch((e) => this.pinModelTrace(`千问.后置校验展开失败(第${i + 1}次): ${String(e).split('\n')[0].slice(0, 120)}`));
-            await page.waitForTimeout(600);
-            verify = await page.locator('div[role="menuitemcheckbox"][data-state="checked"]').first().innerText({ timeout: 3000 }).catch(() => '');
-          }
-          this.pinModelTrace(`千问.后置校验B 实际模式=${verify.trim()} 期望=${optionText}`);
-
-          // 【后置校验 C】localStorage 里的模式配置（千问持久化在 qianwen-web:input-capsule-* key）
-          const lsMode = await page
-            .evaluate(() => {
-              try {
-                for (let i = 0; i < localStorage.length; i++) {
-                  const k = localStorage.key(i) || '';
-                  if (k.includes('input-capsule') || k.includes('cms-config')) {
-                    return { key: k.slice(0, 80), value: (localStorage.getItem(k) || '').slice(0, 300) };
-                  }
-                }
-              } catch { /* ignore */ }
-              return null;
-            })
-            .catch(() => null);
-          this.pinModelTrace(`千问.后置校验C localStorage=${JSON.stringify(lsMode)}`);
-
-          switched = verify.includes(optionText) || trigAfter.includes(optionText);
-          if (switched) {
-            this.pinModelTrace(`千问.模式「${optionText}」已生效(后置校验通过)`);
+          // 根因分支：目标模式在当前模型被禁用（如 Qwen3.7-Max/Flash 不支持 思考研究）→ 前向兼容降级，清晰落盘，不盲点
+          if (optInfo && optInfo.disabled === 'true') {
+            degraded = true;
+            switched = false;
+            this.pinModelTrace(`千问.⚠️ 目标模式「${optionText}」在当前模型被禁用(data-disabled=${optInfo.disabled}) → 前向兼容降级：保持当前模式`);
+            await page.keyboard.press('Escape').catch(() => {});
           } else {
-            this.pinModelTrace('千问.⚠️ 点击已执行但三项校验均未通过（模式疑似未变，需据 A/B/C 判定根因）');
+            await modeOpt.click({ timeout: 5000 }).catch((e) => this.pinModelTrace(`千问.点击模式选项失败: ${String(e).split('\n')[0].slice(0, 120)}`));
+            await page.waitForTimeout(800);
+            // 诊断④：点击后【立即】读目标项自身 data-state（不依赖"首个 checked"，避免 快速 在 DOM 靠前后误判）
+            const targetStateAfterClick = await page
+              .locator(`div[role="menuitemcheckbox"]:has-text("${optionText}")`)
+              .first()
+              .getAttribute('data-state')
+              .catch(() => '');
+            this.pinModelTrace(`千问.诊断④ 点击后目标项「${optionText}」data-state=${targetStateAfterClick}`);
+
+            // 【后置校验 A】读触发器按钮文本 —— 不依赖重新展开，若按钮文本随模式变化则是最直接证据
+            //   （v2 只有 B 一条路，而 B 的重新展开超时被空 catch 吞掉 → 误判"模式未变"，见 01:39:47→01:39:57 的 9.4s）
+            const trigAfter = await page.locator(trigSel).first().innerText({ timeout: 3000 }).catch(() => '');
+            this.pinModelTrace(`千问.后置校验A 触发器文本 点击后=${trigAfter.trim()} (选择器=${trigSel})`);
+
+            // 【后置校验 B】重新展开菜单读回 checked 项（带重试，且失败要落盘，不再空 catch 吞掉）
+            let verify = '';
+            let targetStateReopen = '';
+            for (let i = 0; i < 2 && !verify.trim(); i++) {
+              await page.locator(trigSel)
+                .first()
+                .click({ timeout: 5000 })
+                .catch((e) => this.pinModelTrace(`千问.后置校验展开失败(第${i + 1}次): ${String(e).split('\n')[0].slice(0, 120)}`));
+              await page.waitForTimeout(600);
+              verify = await page.locator('div[role="menuitemcheckbox"][data-state="checked"]').first().innerText({ timeout: 3000 }).catch(() => '');
+              targetStateReopen = (await page.locator(`div[role="menuitemcheckbox"]:has-text("${optionText}")`).first().getAttribute('data-state').catch(() => '')) ?? '';
+            }
+            this.pinModelTrace(`千问.后置校验B 实际模式=${verify.trim()} 期望=${optionText}；目标项data-state=${targetStateReopen}`);
+
+            // 【后置校验 C】localStorage 里的模式配置（千问持久化在 qianwen-web:input-capsule-* key）
+            const lsMode = await page
+              .evaluate(() => {
+                try {
+                  for (let i = 0; i < localStorage.length; i++) {
+                    const k = localStorage.key(i) || '';
+                    if (k.includes('input-capsule') || k.includes('cms-config')) {
+                      return { key: k.slice(0, 80), value: (localStorage.getItem(k) || '').slice(0, 300) };
+                    }
+                  }
+                } catch { /* ignore */ }
+                return null;
+              })
+              .catch(() => null);
+            this.pinModelTrace(`千问.后置校验C localStorage=${JSON.stringify(lsMode)}`);
+
+            // 切换判定：四项任一命中即算生效（verify=首个checked、trigAfter=触发器文本、targetStateReopen/AfterClick=目标项自身态）
+            switched = verify.includes(optionText) || trigAfter.includes(optionText) || targetStateReopen === 'checked' || targetStateAfterClick === 'checked';
+            if (switched) {
+              this.pinModelTrace(`千问.模式「${optionText}」已生效(后置校验通过)`);
+            } else {
+              this.pinModelTrace('千问.⚠️ 点击已执行但校验均未通过（模式疑似未变，需据 A/B/C/④ 判定根因）');
+            }
+            await page.keyboard.press('Escape').catch(() => {});
           }
-          await page.keyboard.press('Escape').catch(() => {});
         } else {
           this.pinModelTrace(`千问.未命中模式选项=${optionText} → 降级`);
         }

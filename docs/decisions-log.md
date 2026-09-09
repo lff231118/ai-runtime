@@ -285,6 +285,7 @@
 - **依赖锁版本（⑤收缩为一行）**：现状 `package-lock.json` + `npm ci` 已管住日常锁定；升级 Playwright/Chromium **必须走完整 7 家双轨回归**（caret 浮动只影响新装环境边缘场景，不单独写升级路径文档）。
 - **安全红线（⑥并入）**：PR 提交前自检一行 `git ls-files | grep -E "session|secret|token"`，确认无 `data/sessions/*` / `.env` 等敏感文件入库；现状 `data/sessions/`、`.env` 均已 gitignore 达标。
 - **CI 不做（①明确）**：仅为 markdown 一致性检查养一条 GitHub Actions 流水线是杀鸡用牛刀；自觉执行掉链子的代价（文档滞后两天）远低于维护 CI 成本。
+- **状态（2026-09-09 审计补充）**：`npm run verify:all` 与 C1–C4（verify-build / call-ledger / GUI 时间戳 / 正则巡逻）同为 §15 已记录、未落地的决策，至今未实现（`package.json` 无此键，历史提交亦无）；本 §15.1 ④「只加 verify:all（零文件改动）」属计划表述，非已完成声明。归为待办，与 C1–C4 同列。
 
 ### 15.2 三层审核机制（Claude-B 采纳，成本接近零）
 

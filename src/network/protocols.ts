@@ -356,18 +356,36 @@ export const QIANWEN_PROTOCOL: ProtocolConfig = {
 };
 
 /**
- * 腾讯元宝（yuanbao.tencent.com）正文通道：HTTP SSE。帧 data:{"type":"text","msg":"<token>"}（delta 逐 token）。
- *   - 控制帧 {"type":"text"}（无 msg）→ 跳过；event: speech_type / data: status / data: text 非 JSON → 跳过。
- *   - ⚠️ Risk③ 守卫（2026-08-28）：仅接受 type==='text' 的 msg。深度思考/检索模式若用同结构
- *     {"type":"reasoning"|"search","msg":...} 帧下发，朴素 getByPath('msg') 会把它拼进正文 → 污染。
- *     显式 type 过滤零成本结构性排除。**必要但不充分**：若思考帧也用 type:'text' 仅 msg 内容不同，
+ * 腾讯元宝（yuanbao.tencent.com）正文通道：HTTP SSE。
+ *   - 快速回答：帧 data:{"type":"text","msg":"<token>"}（delta 逐 token）→ 取 msg。
+ *   - 专家模式 / 深度搜索：帧 data:{"type":"deepSearchAgent","contents":[{"type":"text","text":"<增量>","title":"正在处理",...}]}
+ *     → 取 contents 里 type==='text' 元素的 text（按元素 type 过滤，排除 title 等步骤状态噪声），
+ *       返回该帧增量，由 chunkMode:'delta' 拼成完整答案（170 帧增量拼接实测可得可读正文）。
+ *   - 控制帧 {"type":"text"}（无 msg）/ agentCapabilities / tips / meta → 返回 null，跳过。
+ *   - ⚠️ Risk③ 守卫（2026-08-28，2026-09-09 扩展）：
+ *     仅接受「type==='text' 的 msg」与「type==='deepSearchAgent' 且 contents[].type==='text' 的 text」。
+ *     深度思考/检索模式若改用同结构 {"type":"reasoning"|"search","msg":...} 帧下发，朴素 getByPath('msg')
+ *     会把它拼进正文 → 污染；故显式 type 过滤零成本结构性排除。若思考帧也用 type:'text' 仅 msg 内容不同，
  *     本守卫失效，须真机深度思考复测（硬门槛）验证，不能靠加过滤解决。
  *   - ⚠️ CP1252 双重编码由 ResponseListener 统一调用的 decodeBodyBuffer 自动启发式还原（含 CJK 才采纳）。
  */
 function yuanbaoContentExtractor(chunk: any): string | null {
-  if (chunk?.type !== 'text') return null; // 仅文本帧，排除思考/检索/工具帧
-  const m = chunk?.msg;
-  return typeof m === 'string' && m.length > 0 ? m : null;
+  // 快速回答 / delta 文本帧
+  if (chunk?.type === 'text') {
+    const m = chunk?.msg;
+    return typeof m === 'string' && m.length > 0 ? m : null;
+  }
+  // 专家模式 / 深度搜索：deepSearchAgent 帧，contents[] 中 type==='text' 元素承载正文增量
+  if (chunk?.type === 'deepSearchAgent' && Array.isArray(chunk?.contents)) {
+    let out = '';
+    for (const c of chunk.contents as any[]) {
+      if (c && c.type === 'text' && typeof c.text === 'string' && c.text.length > 0) {
+        out += c.text;
+      }
+    }
+    return out.length > 0 ? out : null;
+  }
+  return null;
 }
 
 export const YUANBAO_PROTOCOL: ProtocolConfig = {

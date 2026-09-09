@@ -448,8 +448,18 @@
 
 ### §25.1 专家模式网络流 text 提取 hardening（issue #1，2026-09-09）
 
-- **问题**：专家模式 `netText=NULL` 源于 `ResponseListener` 对专家模式 SSE 帧的 `text` 聚合/解码失败（流 `matched=1` 但 `result.text` 空），当前仅靠 DOM/剪贴板兜底掩盖。
+- **问题（已推翻原假设，2026-09-09 v4 harness 实证）**：专家模式 `netText=NULL` 并非 `ResponseListener` 对 SSE 流的聚合/解码失败——v4 harness（`capture-yuanbao-frames-v4.ts`，复用 `decodeBodyBuffer`）实测答案**完整存在于** `POST /api/chat/...` 网络流中（`deepSearchAgent:170` 帧、`deepText字数=1204`）。真正根因在 `yuanbaoContentExtractor`：原仅认 `type==='text'` 的 `msg` 字段，对专家模式 `{"type":"deepSearchAgent","contents":[{"type":"text","text":"<增量>"}]}` 帧返回 `null` → 整条流 `text` 聚合为空。属「字段不匹配」而非「流损坏」。
 - **目标**：在 `ResponseListener`/解码路径强化专家模式 SSE 流的 `text` 提取（如逐帧 `data:` 解析、CP1252 还原、多分片拼接），使 `netText` 在专家模式下也能可靠非空，形成「网络 + DOM 双活」而非「DOM 单点兜底」。
 - **验收**：专家模式 run 后 `captureAnswer` 日志 `netText=present len>0`（不再 NULL），且与 DOM 正文相似度合理。
 - **关联**：与 §2（CP1252 `decodeBodyBuffer`）、§18（专家模式超时/结构差异）同源；本 issue 不解决超时，仅解决「流匹配到但 text 提取为空」。
-- **状态（2026-09-09）**：issue 已建 → **[lff231118/ai-runtime#1](https://github.com/lff231118/ai-runtime/issues/1)**。补建方式：在现有细粒度 PAT 上加 `Issues: Read and write` 权限后，`gh issue create` 成功（EXIT=0）。本决策记录 §25/§25.1 改动待 review-first 签字后统一 commit。
+- **状态（2026-09-09）**：**已实现并验证** → 修复落点 `src/network/protocols.ts` 的 `yuanbaoContentExtractor`（扩展同时处理 `text` 与 `deepSearchAgent`，按 `contents[].type==='text'` 取 `text` 增量，排除 `title` 等步骤噪声；tsc EXIT=0）。验收（专家模式 run，每次全新唯一提示词）：短答案 `netText=present len=231 相似度=100.0%`、长答案 `netText=present len=3011 相似度=63.8% complete=true matched=1`——长短场景 `netText` 均可靠非空，达「网络 + DOM 双活」目标，消除对 DOM 兜底的单向依赖。issue **[lff231118/ai-runtime#1](https://github.com/lff231118/ai-runtime/issues/1)** 可关闭。本 decision-log §25.1（状态更正）+ §26 与 protocols.ts 修复同批待 review-first 签字后 commit。
+
+---
+
+## 26. #192 元宝附件内联（2026-09-09 拍板：A 关，维持现状）
+
+- **问题来源**：#189 派生的独立任务。元宝联网搜索后在回复气泡「外」自动生成 `.md`/`.csv` 文件附件（如「AI编程助手工具对比报告.md」数千字 + 数据 csv）。ai-runtime `/run` 当前两条捕获路径——① 点 `[aria-label="复制"]` 读剪贴板（元宝复制按钮只含气泡正文）；② fallback 取 `.hyc-content-md-done` 容器 `.innerHTML` 转 markdown（该容器是正文块，文件卡片在其外）——均不触达附件卡片。全仓 grep `attachment`/`.csv`/`.md`/下载卡片 = **0 处逻辑** → `/run` 返回的 `text` = 气泡内 markdown 摘要，附件完整内容交付不到。此非 bug，是 2026-09-07 经用户确认的设计能力边界（`investigation-189-bcd-yuanbao-search.md` §8–§9 代码实证）。
+- **拍板（2026-09-09）**：**A 关 —— 维持现状，不内联附件**。`/run` 维持只回气泡摘要文本（含价格表、人群选型、五层工作流、合规建议、「三个坑」等核心信息，调用方翠花已够用），**不做**附件抓取。A 不等于丢信息：摘要里翠花决策所需核心信息本来就在气泡中，差异仅在「是否额外抓附件原文件」。
+- **为何不选 B 开**：B 开需逆向元宝 UI 内部文件组件（`page.on('download')` 实测 **0 事件**，内容未必全在 DOM，可能仅预览片段）+ 改动 `/run` 返回契约（新增 `attachments:[{filename,content}]` 字段，影响翠花调用方），投入产出比低、回归面大。B 开内部还有「内联进 `text` vs 独立 `attachments` 字段」再分叉。
+- **后续处置**：B 开作为**低优先 enhancement 挂起，不建 issue**（用户未要求），待真有「必须取附件原文件」需求再评估；届时需先定「内联 / attachments 数组」二选一。本决策**不引入任何代码改动**。
+- **状态（2026-09-09）**：仅决策记录变更，零代码改动；与 §25/§25.1 同批待 review-first 签字后 commit。

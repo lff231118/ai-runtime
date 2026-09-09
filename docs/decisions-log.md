@@ -432,3 +432,24 @@
   - index.html 说明同步改为「「不钉」= 还原该 provider 出厂默认（元宝=不钉，千问=钉快速）」。
 - **已知遗留（接受，非 bug）**：千问选「不钉」当次 `modelPin=undefined`（钉选关）、重启回落 CONFIG 快速（钉选开）。这是「删 key=回落出厂」语义的固有表现，因产品认定「千问默认钉快速」是正确设计、用户不应能 GUI 持久关闭该安全钉选，故不修。文案已如实告知「回落出厂默认·快速」。
 - **诚实留痕**：本条目不改写 §22/§23；属 #161 设计语义澄清。
+
+---
+
+## 25. #193 元宝联网搜索捕获完整性（2026-09-09 受控验证，记为预期行为）
+
+- **背景**：#188/#166 收口（commit `2dbb95d`，2026-09-07）后，推进 #193「元宝联网搜索只抓开场白」。
+- **受控实证（2026-09-09，`AIRUNTIME_DEBUG=1`，`run --headed`，每次全新唯一提示词）**：
+  - **快速回答模式**（settings 钉 `{optionText:"快速回答",model:"Hy3"}`）：`netText=present len=1415`，最终 1053 字完整答案（IMF 2026 通胀率表格 + 18 国数据 + `[citation:N]` 引用）。
+  - **专家模式**（`set-pin yuanbao Hy3 专家模式`，钉选成功 `切换结果=成功 当前模型=专家模式`）：`netText=NULL`（专家模式 SSE 流 `result.text` 为空），`matched=1 @29.6s`，靠 **DOM/剪贴板兜底路径**拿到 2567 字完整长答案（2025 图灵奖全章节）。
+- **结论**：两次均**完整捕获**，`#193「只抓开场白」未复现** → 记为**预期行为，不开 bug issue**。原现象疑为更早某次特定场景（答案极短或含实时搜索中间态）的偶发体感，非捕获逻辑缺陷。
+- **关键发现（非当前 bug，属潜在脆弱点）**：专家模式下 `netText=NULL`，捕获**完全依赖 DOM/剪贴板兜底**；`ResponseListener` 对专家模式 SSE 流的 `text` 提取不可靠（流已 `matched` 但 `result.text` 为空）。一旦该兜底路径未来失效，专家模式将直接漏答——属**单向依赖脆弱性**，非当前缺陷。
+- **后续处置**：① 本结论写入决策记录（本条）；② 开 hardening issue 强化 `ResponseListener` 对专家模式 SSE `text` 提取（降低对 DOM 兜底的单向依赖，见 §25.1 / 下方新建 issue）。
+- **证据**：`data/debug/run-yb-search-fast.txt`、`data/debug/run-yb-search-expert.txt`（`AIRUNTIME_DEBUG=1` 落盘，已逐字核验）。
+
+### §25.1 专家模式网络流 text 提取 hardening（issue #1，2026-09-09）
+
+- **问题**：专家模式 `netText=NULL` 源于 `ResponseListener` 对专家模式 SSE 帧的 `text` 聚合/解码失败（流 `matched=1` 但 `result.text` 空），当前仅靠 DOM/剪贴板兜底掩盖。
+- **目标**：在 `ResponseListener`/解码路径强化专家模式 SSE 流的 `text` 提取（如逐帧 `data:` 解析、CP1252 还原、多分片拼接），使 `netText` 在专家模式下也能可靠非空，形成「网络 + DOM 双活」而非「DOM 单点兜底」。
+- **验收**：专家模式 run 后 `captureAnswer` 日志 `netText=present len>0`（不再 NULL），且与 DOM 正文相似度合理。
+- **关联**：与 §2（CP1252 `decodeBodyBuffer`）、§18（专家模式超时/结构差异）同源；本 issue 不解决超时，仅解决「流匹配到但 text 提取为空」。
+- **状态（2026-09-09）**：issue 已建 → **[lff231118/ai-runtime#1](https://github.com/lff231118/ai-runtime/issues/1)**。补建方式：在现有细粒度 PAT 上加 `Issues: Read and write` 权限后，`gh issue create` 成功（EXIT=0）。本决策记录 §25/§25.1 改动待 review-first 签字后统一 commit。

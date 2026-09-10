@@ -17,6 +17,11 @@ files:
   - package.json
   - dist/**/*
 asar: false
+# electronDist —— 离线打包：直接用本地已安装的 electron（node_modules/electron 即 43.3.0，
+# 与打包目标版本一致），跳过 electron-builder 每次联网下载 electron 分发包。
+# 背景：2026-09-10 打包在下载阶段因 TLS 连接被断开而失败（网络 / 代理波动），而本地其实已有
+# 同版本 electron。指定本项后打包完全离线，不再受网络状况影响。
+electronDist: node_modules/electron/dist
 # npmRebuild: false —— 跳过「打包前 rebuild 原生依赖」（app-builder-lib 类型定义：
 # "Whether to rebuild native dependencies before starting to package the app"，默认 true）。
 # 本项目 playwright 仅在「系统 node 起的 Core 子进程」里用，Electron 主进程不 require 它，

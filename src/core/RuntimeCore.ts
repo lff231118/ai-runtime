@@ -26,12 +26,20 @@ export class RuntimeCore {
   register(adapter: ProviderAdapter): void {
     this.providers.register(adapter);
     // #161 boot 回灌：把 settings.json 中持久化的 modelPin 写回 adapter.config，
-    // 关闭「重启即失效」缺口（captureMode 同源缺口见 §23，本次仅补 modelPin）。
+    // 关闭「重启即失效」缺口。
     const stored = this.settings.modelPinFor(adapter.config.name);
     if (stored) {
       const clean: { model?: string; optionText: string } = { optionText: stored.optionText };
       if (typeof stored.model === 'string' && stored.model.length > 0) clean.model = stored.model;
       adapter.config.modelPin = clean;
+    }
+    // §23 boot 回灌（与 modelPin 同源、同处补齐）：captureMode 走完全相同的
+    // applySettings / adapter.config 范式，此前同样缺 boot 期回灌 —— settings.json 里
+    // 设的 captureMode 重启后会回落代码默认 CONFIG.captureMode。此处一并写回，
+    // 与 modelPin 共用同一处初始化逻辑。
+    const storedMode = this.settings.captureModeFor(adapter.config.name);
+    if (storedMode) {
+      adapter.config.captureMode = storedMode;
     }
   }
 

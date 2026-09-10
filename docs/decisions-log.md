@@ -425,6 +425,16 @@
 - **发现背景**：规划 #161（千问+元宝统一 GUI 模型/模式钉选）时确认 `applySettings` 仅由 HTTP PUT 触发（`RuntimeHttpServer.ts:143`），全树 grep 无 boot 期回灌点。#161 已决定**顺带补 modelPin 的 boot 回灌**（Core 初始化、providers 加载后遍历 `settings.modelPin` 回写 `adapter.config.modelPin`）。
 - **同源缺口（captureMode）**：`captureMode` 走完全相同的 `applySettings` / `adapter.config.captureMode` 范式，**同样无 boot 期回灌**——settings.json 里设的 captureMode 重启后会失效、回落代码默认 `CONFIG.captureMode`。与 modelPin 是同源设计缺口。
 - **处置（独立任务，不挂 #161）**：本次 #161 **只补 modelPin 的 boot 回灌，不顺手修 captureMode**——避免 scope 蔓延，也明确记此缺口防遗忘。captureMode 的 boot 回灌留作后续独立任务（届时可与 modelPin 回灌共用一处初始化逻辑一并补）。
+- **状态（2026-09-10 已实现）**：`captureMode` boot 回灌**已补齐** —— 在 `src/core/RuntimeCore.ts` 的 `register()` 内、与 modelPin 回灌**同一处初始化逻辑**中，按本条当初的建议一并补上：
+  ```ts
+  const storedMode = this.settings.captureModeFor(adapter.config.name);
+  if (storedMode) {
+    adapter.config.captureMode = storedMode;
+  }
+  ```
+  自此 settings.json 里设的 captureMode 不再「重启即回落代码默认 `CONFIG.captureMode`」。`tsc --noEmit` EXIT=0。
+  - **行为边界（须留存）**：回灌只对**显式持久化过**的 provider 生效（`captureModeFor` 返回 `undefined` 时不覆写，保持代码默认）；§7「gemini 不设 captureMode」的约定因此不受影响 —— 除非用户在 settings.json 显式为 gemini 设值，那属用户显式意图，理应生效。
+  - **待真机验证（诚实留痕）**：本次仅完成代码改动 + 类型检查，**未经真机重启复验**。复核路径：settings.json 设某 provider 的 captureMode → 重启 Core → 读 `/api/settings`，确认该 provider 的 `captureMode[].source === 'settings.json'` 且 `value` 与设定一致（重启前同上，对比「重启后是否回落」即本修复的验收点）。
 - **诚实留痕**：本条目仅作 gap 记录，不改写任何既有结论。
 
 ---

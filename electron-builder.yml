@@ -16,7 +16,6 @@ directories:
 files:
   - package.json
   - dist/**/*
-  - node_modules/**/*
 asar: false
 # npmRebuild: false —— 跳过「打包前 rebuild 原生依赖」（app-builder-lib 类型定义：
 # "Whether to rebuild native dependencies before starting to package the app"，默认 true）。

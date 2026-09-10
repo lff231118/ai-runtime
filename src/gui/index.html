@@ -218,6 +218,11 @@
         background: var(--bad);
         box-shadow: 0 0 8px var(--bad);
       }
+      /* 连续探测失败（unknown 累积）——区别于「在线」绿与「已过期」红：无法确认真实登录态 */
+      .dot.warn {
+        background: var(--warn);
+        box-shadow: 0 0 8px var(--warn);
+      }
 
       /* ---------- 按钮 ---------- */
       button {

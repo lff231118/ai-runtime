@@ -26,6 +26,15 @@ export class SessionWatcher {
   private failCount = 0;
   private static readonly FAIL_THRESHOLD = 3;
 
+  /** 连续探测失败次数（unknown 累积；探测成功或明确 offline 时清零 —— 见 checkOnce）。
+   *  用途：让上层区分「尚未探测」与「连续探测失败（风控 / 断网 / 页面坏状态）」。
+   *  背景：HTTP 三态聚合把 unknown 乐观映射为 online（防误报过期），副作用是探测持续失败时
+   *  GUI 一直显示绿点「在线」而无法分辨（gemini 撞 Google 风控即此场景）。暴露该计数后
+   *  GUI 可在连续失败时改显示黄点「探测失败」，补齐这一盲区。 */
+  get probeFailStreak(): number {
+    return this.failCount;
+  }
+
   /**
    * Step 4：改为自管生命周期——持有 browser + storageState loader，自行创建/重建 ctx。
    * loader 每次读取磁盘最新 session 路径，登录后重建 ctx 即自动应用新 storageState。

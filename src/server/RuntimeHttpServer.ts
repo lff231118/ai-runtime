@@ -329,13 +329,24 @@ export class RuntimeHttpServer {
   private buildSnapshotPayload(): {
     type: 'snapshot';
     browserRunning: boolean;
-    providers: { name: string; status: 'never_logged_in' | 'online' | 'expired' }[];
+    // live / failStreak 为新增的探测细节（可选字段，向后兼容）：三态聚合把 unknown 乐观映射为
+    // online（防误报过期），不暴露底层状态则 GUI 无法分辨「真在线」与「探测一直失败」。
+    providers: {
+      name: string;
+      status: 'never_logged_in' | 'online' | 'expired';
+      live?: 'online' | 'offline' | 'unknown';
+      failStreak?: number;
+    }[];
     loginStatus: Record<string, string>;
     captureMode: Record<string, { value: string; source: string }>;
   } {
     const providers = this.core.providerNames.map((name) => ({
       name,
       status: this.aggregateStatus(name),
+      // 底层 live 状态与连续失败次数：供 GUI 在「连续探测失败」时改显黄点，
+      // 补齐 unknown 被乐观映射成 online 后无从分辨的盲区（gemini 风控场景）。
+      live: this.liveStatus.get(name) ?? 'unknown',
+      failStreak: this.providerWatchers.get(name)?.probeFailStreak ?? 0,
     }));
     return {
       type: 'snapshot',

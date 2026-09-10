@@ -15,6 +15,10 @@ interface CoreStatusPayload {
 interface ProviderStatus {
   name: string;
   status: 'never_logged_in' | 'online' | 'expired';
+  // 探测细节（后端新增，可选）：live=unknown 且连续失败达阈值时，本条显示为「探测失败」黄点，
+  // 而非被乐观映射成的绿色「在线」——避免风控/断网时给人「一切正常」的错觉。
+  live?: 'online' | 'offline' | 'unknown';
+  failStreak?: number;
 }
 interface SnapshotMessage {
   type: 'snapshot';
@@ -65,6 +69,10 @@ const STATUS_DOT: Record<ProviderStatus['status'], string> = {
   online: 'ok',
   expired: 'bad',
 };
+
+// 连续探测失败达此次数即改显「探测失败」黄点。取 2 而非 1：首次 unknown 可能只是尚未探测完
+// （启动初期 / 页面水合未就绪），连续 2 次 unknown 更可能是真失败（风控 / 断网 / 页面坏状态）。
+const PROBE_FAIL_WARN_AT = 2;
 
 // ---- Step 1：Core 连通状态 ----
 function renderCore(payload: CoreStatusPayload): void {
@@ -125,13 +133,23 @@ function renderProviders(snapshot: SnapshotMessage): void {
     const head = document.createElement('div');
     head.className = 'provider-head';
     const d = document.createElement('span');
-    d.className = `dot ${STATUS_DOT[p.status]}`.trim();
+    // 连续探测失败（持续 unknown 达阈值）：黄点 + 「探测失败」。
+    // 后端三态聚合把 unknown 乐观映射为 online（防误报过期），此处据 live / failStreak
+    // 还原真实探测状况，避免风控 / 断网时仍显示绿色「在线」给人一切正常的错觉。
+    const probeFailed = p.live === 'unknown' && (p.failStreak ?? 0) >= PROBE_FAIL_WARN_AT;
+    d.className = `dot ${probeFailed ? 'warn' : STATUS_DOT[p.status]}`.trim();
     const name = document.createElement('span');
     name.className = 'pname';
     name.textContent = p.name;
     const st = document.createElement('span');
     st.className = 'pstatus';
-    st.textContent = STATUS_LABEL[p.status];
+    st.textContent = probeFailed ? '探测失败' : STATUS_LABEL[p.status];
+    // hover 提示：暴露底层 live 状态与连续失败次数，便于定位风控 / 断网 / 探测页异常。
+    const tip = probeFailed
+      ? `底层探测状态 unknown（连续失败 ${p.failStreak} 次）—— 多为风控拦截 / 网络不通 / 探测页异常，无法确认真实登录态`
+      : `底层探测状态：${p.live ?? '尚未探测'}`;
+    d.title = tip;
+    st.title = tip;
 
     // 只读 captureMode 徽标（来自快照，无下拉；与设置面板的可编辑下拉区分）
     const cap = captureModeMap[p.name];

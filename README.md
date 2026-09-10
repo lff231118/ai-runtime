@@ -58,11 +58,17 @@ src/
   session/     Session Manager（storageState + 在线探测）
   execution/   Execution Engine
   extractor/   Response Extractor
+  network/     网络层监听与协议解析（ResponseListener + protocols.ts 帧提取）
+  server/      RuntimeHttpServer（固定 127.0.0.1:8787 常驻 HTTP 服务）
+  config/      配置与常量（DEFAULT_HARD_CAP_MS 等）
+  gui/         Electron GUI：main.ts 主进程 + renderer.ts 渲染进程（P5 / P7）
   cli/         CLI 入口
   verify/      P(-1) 可行性验证脚本
-electron/      GUI 状态面板（P5）
+  debug/       调试 / 验收 harness
+docs/          方案与决策文档（decisions-log.md 等）
 data/sessions/ storageState 存储
-  docs/          方案文档
+
+> 注：早期 P5 规划阶段的占位文件 `electron/main.ts`（仅一句 `console.log` 占位、从未被编译）已于 2026-09-10 删除；GUI 实际实现一直在 `src/gui/`。
 ```
 
 ## GUI 验收日志（P7）

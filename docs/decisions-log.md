@@ -226,6 +226,10 @@
   - **深度思考场景**：❌ **未验证**，明确排除出本次验收范围。理由：(a) 该模式需用户手动下拉切换，Runtime 当前不具备自动触发能力；(b) 默认调用路径不会进入此模式。
 - **已知局限（留痕，与 §2 claude CP1252 / §4 chatgpt 白名单同类处理）**：
   - `yuanbaoContentExtractor` 的 `type==='text'` 守卫对深度思考帧是否有效，仍是**未验证假设**。
+  - **状态更新（2026-09-10 审计订正 —— 本条须按模式拆分理解，不可整体读作"已验证"或"全未验证"）**：
+    - **专家模式（= 深度搜索）已验证通过**：issue #1（commit `998fda5`）实证其走 `{"type":"deepSearchAgent","contents":[{"type":"text",...}]}` 帧；`yuanbaoContentExtractor` 已扩展为同时接受 `text.msg` 与 `deepSearchAgent.contents[].text`，真机验收 `netText` 可靠非空（短答 231 字 / 长答 3011 字，`complete=true`）。详见 §25.1。
+    - **深度思考仍属未验证**：`src/network/protocols.ts:367` 注释指出，深度思考 / 检索模式若改用 `{"type":"reasoning"|"search","msg":...}` 帧下发，则当前守卫（仅接受 `text.msg` 与 `deepSearchAgent.contents[].text`）**不适用**，须真机深度思考复测（硬门槛）验证，不能靠加过滤解决。
+    - **结论**：本条「未验证假设」对**深度思考**依然成立；仅**专家模式**那一部分已被 §25.1 关闭。二者帧结构不同，勿相互套用结论。
   - 若未来 (a) Runtime 增加了预设对话模式的能力（如自动选"深度思考"），或 (b) 元宝把默认策略从"快速回答"改成"深度思考"，**必须重新跑此项验证**，不能默认"当初测过"。
   - 排查时若发现 yuanbao 输出含异常推理/思考类文本片段，应首先想到"可能进入了深度思考模式、type 守卫未拦截"，而不是从头排查协议端点。
 - **与 §3.1 "4012=截断"教训的对偶**：那次是"没验证却当成结论"；本次要避免的是"决定不验证被后人误读成验证过了"。本条留痕确保后人一看就知道"这个坑当初是有意跳过的、不是漏测的"。
@@ -364,7 +368,8 @@
 - **独立核验证据链（关键，本次过关的真正依据）**：Claude 使用**其自有 GitHub MCP 凭证**（非 work buddy 本机凭证）直接查询 GitHub API，确认：① `list_commits(master)` 返回的 HEAD 即 `0548b2f`；② `get_commit(full_patch)` 拉到的完整 diff 文件范围恰为 6 个（与 scoped 提交一致，无多无少）；③ 6 文件内容（含 4 个探针脚本全文、`BaseWebChatAdapter.ts` 三处 hunk）与 work buddy 之前贴出的"完整原文"逐字比对，零字符级出入；④ 三个应排除的无关文件（`docs/b-phase-yuanbao-mode-measurement.md` / `docs/cuihua-a-verify-test.md` / `verify-a-hardcap.ps1`）未出现在 GitHub 返回的 6 文件列表中。
 - **不计入本次核验通过依据的项（如实留痕）**：work buddy 本机凭证对该私有仓返回 404（`list_commits`/`get_commit` 404、`get_file_contents` "could not resolve ref master"），其改用的本地 `git ls-remote` / `git fetch`+`FETCH_HEAD` blob 互证——因两者同源于本机 git 客户端，**不构成独立证据源**，仅作本机侧交叉参考，不计入"独立核验通过"的依据。
 - **提交范围回顾**：`src/providers/BaseWebChatAdapter.ts`（L659 步3 trace 文案修正、L743 降级分支如实暴露 `switched`、L776 `pinModelTrace` 加 `AIRUNTIME_DEBUG!=='1'` 早返回）+ `docs/yuanbao-modelpin-closeout-report.md` + 四轮复跑脚本 `reprobe-yuanbao.bat`/`reprobe-modelpin.cjs` + 诊断遗留归档 `probe-yuanbao-modelpin.bat`/`.ps1`。`yuanbao.ts` 保持出厂默认不钉。
-- **后续**：GUI 元宝模式下拉 #161 仍独立任务，本次未建。
+- **后续（2026-09-10 审计订正）**：GUI 元宝模式下拉 #161 **已落地** —— commit `c330fba`（2026-09-03）实现千问 / 元宝统一 GUI 模型·模式下拉（`src/gui/renderer.ts` 含 `yuanbao: ['快速回答','深度思考','专家模式']` 与 `qianwen: ['快速','思考研究']`）。本句「仍独立任务，本次未建」是 2026-08-29 closeout 时的旧结论，**现已过时，勿再引用**。
+  - **#161 真正残留的子项**：仅 `captureMode` 的 boot 期回灌（见 §23，独立任务未做）；modelPin 的 boot 回灌已随 #161 一并补齐。
 - **（订正注 2026-09-03，见 §22.2）**：元宝 baseline「0 字节」曾在本收口脉络被当作「pinModel 未被调用」旁证（实际载于 `docs/yuanbao-modelpin-closeout-report.md` §5.3 注，非本条目正文）。经 §22 实机重跑证实该 0 字节系探针 off-by-one 切片假象——pinModel 实际被调用、基类守卫 `if(!optionText)` early-return 写 1 行「未配置→跳过」后被切片吃光。原「0 字节=未调用」解读撤销，元宝 baseline 行为判定为「调用后守卫跳过」（预期、正确）。本条目仅作交叉订正锚点。
 
 ---

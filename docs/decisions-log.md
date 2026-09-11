@@ -318,6 +318,7 @@
 
 > 与 §13「待办追踪」同源：开放问题留痕，不阻塞提交，避免半年后重复排查。
 
+- **⚠️ 最终结论（2026-09-11）：本条「误判」假设已证伪 —— 勿再作为待修 bug 处理**。qwen / gemini 两侧均经真机复验定案为「登录态真过期」，`hasVisibleLoginButton` 判定逻辑无责（详见本条末尾「排查结论」）。下列现象描述保留历史原貌，仅作成因记录。
 - **现象**：在线探测 `checkSessionValid` 中，qwen（候选 `textarea.message-input-textarea`）与 gemini（候选 `div[contenteditable="true"]`）每轮均命中输入框（`visible:true`）但 `stillOnLogin:true` → 判 `offline`。二者输入框实际可见，且 qwen 经翠花实测可正常调用，说明 `hasVisibleLoginButton()` 把某非登录元素（疑似账户菜单 / 头像按钮）误判为登录按钮。
 - **与 #110「800ms 未水合」假阳性的区别**：性质不同。本次 #110 修复（2026-08-31，见对应 commit）只解决 qianwen/yuanbao 因水合不足导致的误判，不覆盖 `hasVisibleLoginButton` 误判。qwen/gemini 的 `offline` 在修复前后一致存在，属独立问题。
 - **待办**：单独排查 `hasVisibleLoginButton` 选择器 / 判定逻辑，或确认 qwen/gemini 真有登录态异常。
@@ -326,8 +327,12 @@
     1. 登录态过期时复跑：页面截图显示右上「登录」（黑底主按钮）+「注册」，无头像无历史会话 → 确为未登录首页；`storageState` 为 41 天前（07-31）。命中元素即真实登录/注册 CTA → `hasVisibleLoginButton` 判定正确。
     2. 重新登录后立即复跑：`checkSessionValid() => true`，**命中「登录判定」的可见元素 0 个**，输入框 `visible=true` → 探测链路在已登录态下工作完全正常。
     3. 故 §17 关于 qwen 的「疑似误判」假设**不成立**；当初判 offline 是登录态真的失效，判定逻辑无责。本条 qwen 侧可关闭。
-  - **gemini 侧 —— 未能验证（风控，非代码问题）**：复验时跳转 `https://www.google.com/sorry/index`（Google 风控拦截页），伴随 `429` 与 `solveSimpleChallenge is not defined`，登录窗口随后关闭 → `login` 抛 `Target page, context or browser has been closed`。诊断脚本复跑亦 `ERR_CONNECTION_CLOSED`。**本侧结论保持开放**，与 §7「gemini 因 Google 网络风控不确定性、暂缓不阻塞」的既定态度一致，非代码缺陷。
-  - **待办更新**：qwen 侧关闭；gemini 侧待风控缓解后按同一路径复跑（`--provider gemini --session`），若届时已登录态下仍 `false` 且命中非登录元素，再按误判处理并出修复。
+  - **gemini 侧 —— 亦定案为「真过期」，非代码误判（2026-09-11 补验完成）**：
+    1. 2026-09-11 10:13–10:18 重新登录成功（途中经历两步验证 + Google「账号恢复」kpp 挑战，最终通过），`✅ gemini 登录态已保存到 data/sessions/gemini.json`（15,655 字节）。
+    2. 登录后首页快照实证（`https://gemini.google.com/app`）：`LoginBtn(visible): false`、输入框 `div[contenteditable="true"] count=2 visible=true`、`stillOnLogin=false`、`result:"online"`，连续 3 次确认 → **已登录态下判定完全正确，无误判**。
+    3. 故与 qwen 同因：此前判 offline 系登录态真失效（`storageState` 为 08-26，15 天），`hasVisibleLoginButton` 无责。本条 gemini 侧亦关闭。
+    4. 补记：2026-09-10 首次复验时跳 `google.com/sorry/index` + `429` 属**登录期**风控（非探测逻辑问题），与 §7「gemini 因 Google 网络风控不确定性」一致；风控消退后登录即恢复正常。
+  - **待办更新（已全部关闭）**：qwen 侧、gemini 侧均定案为真过期，非代码误判。**B1 完整关闭**，不再作为待修 bug。若日后出现「已登录却判 offline」的新样本，再按本条工具路径（`src/debug/diagnose-login-kw.ts --provider <name> --session`）重新取证。
 - **证据**：`data/debug/session-watch.log`（2026-08-31 运行，GUI 启动 + 点「启动运行时」后 SessionWatcher 每 60s 一轮探测的原始落盘）。
 
 ---

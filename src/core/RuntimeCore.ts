@@ -69,7 +69,17 @@ export class RuntimeCore {
     const adapter = this.providers.get(provider);
     this.loginActive.add(provider);
     const mgr = new BrowserManager();
-    await mgr.launch({ headless: false, stealth: this.opts.stealth });
+    // 关键修复：login 独立 BrowserManager 必须继承 settings 里的代理（与 start / 常驻 watcher 浏览器一致）。
+    // 旧实现只传 headless/stealth，代理仅靠 AIRUNTIME_PROXY 环境变量兜底——GUI/EXE 进程无该环境变量时
+    // resolveProxy 拿不到代理 → 直连 gemini 等站点 → ERR_CONNECTION_CLOSED（见 BrowserManager.resolveProxy）。
+    // 而同期的常驻 watcher 浏览器因走 settings.proxy 能正常加载页面，于是出现「探测 offline 能连、
+    // 但重新登录却 ERR_CONNECTION_CLOSED」的割裂现象（2026-09-11 真机复现）。
+    await mgr.launch({
+      headless: false,
+      stealth: this.opts.stealth,
+      proxy: this.settings.proxy,
+      proxyBypass: this.settings.proxyBypass,
+    });
 
     const ctx = await mgr.newContext();
     const page = await ctx.newPage();
